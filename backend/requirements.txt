@@ -1,0 +1,19 @@
+# Core API (installed and required)
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+pydantic>=2.7.0
+python-dotenv>=1.0.0
+
+# PostgreSQL driver (install when using DB_BACKEND=postgres)
+psycopg2-binary>=2.9.9
+
+# AI / Computer Vision (install for Phase 3 live video detection)
+opencv-python>=4.10.0
+ultralytics>=8.3.0
+torch>=2.3.0
+numpy>=1.26.0
+requests>=2.32.0
+
+# Testing
+pytest>=8.2.0
+httpx>=0.27.0

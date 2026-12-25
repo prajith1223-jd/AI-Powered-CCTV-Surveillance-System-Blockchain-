@@ -1,0 +1,488 @@
+"""Database repository supporting PostgreSQL (psycopg2) and SQLite fallback."""
+
+from __future__ import annotations
+
+import json
+import logging
+import sqlite3
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from backend.config import Settings
+
+logger = logging.getLogger(__name__)
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class IncidentRepository:
+    """Unified CRUD and analytics repository for incidents, history, and cameras."""
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.backend = settings.db_backend
+        self._lock = threading.Lock()
+        self._pg_conn = None
+        self._sqlite_conn: sqlite3.Connection | None = None
+
+        if self.backend == "postgres":
+            try:
+                import psycopg2  # type: ignore
+                import psycopg2.extras  # type: ignore
+
+                self._psycopg2 = psycopg2
+                self._extras = psycopg2.extras
+                self._pg_conn = psycopg2.connect(settings.postgres_dsn)
+                self._pg_conn.autocommit = False
+                self._init_postgres()
+                logger.info("Connected to PostgreSQL database.")
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Failed to initialize PostgreSQL ({settings.postgres_dsn}). "
+                    f"Ensure PostgreSQL is running and psycopg2-binary is installed, "
+                    f"or set DB_BACKEND=sqlite in .env. Error: {exc}"
+                ) from exc
+        elif self.backend == "sqlite":
+            settings.sqlite_path.parent.mkdir(parents=True, exist_ok=True)
+            self._sqlite_conn = sqlite3.connect(str(settings.sqlite_path), check_same_thread=False)
+            self._sqlite_conn.row_factory = sqlite3.Row
+            self._sqlite_conn.execute("PRAGMA foreign_keys = ON;")
+            self._init_sqlite()
+            logger.info("Connected to SQLite database at %s", settings.sqlite_path)
+        else:
+            raise ValueError(f"Unsupported DB_BACKEND: {self.backend!r}. Use 'sqlite' or 'postgres'.")
+
+        self.seed_cameras_from_file(settings.cameras_config_path)
+
+    def close(self) -> None:
+        with self._lock:
+            if self._pg_conn is not None:
+                self._pg_conn.close()
+                self._pg_conn = None
+            if self._sqlite_conn is not None:
+                self._sqlite_conn.close()
+                self._sqlite_conn = None
+
+    def _init_postgres(self) -> None:
+        schema_path = Path(__file__).with_name("schema.sql")
+        sql = schema_path.read_text(encoding="utf-8")
+        assert self._pg_conn is not None
+        with self._pg_conn.cursor() as cur:
+            cur.execute(sql)
+        self._pg_conn.commit()
+
+    def _init_sqlite(self) -> None:
+        assert self._sqlite_conn is not None
+        self._sqlite_conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS cameras (
+                camera_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                area TEXT NOT NULL,
+                lat REAL NOT NULL,
+                lng REAL NOT NULL,
+                rtsp_url TEXT DEFAULT '',
+                status TEXT DEFAULT 'ONLINE',
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE TABLE IF NOT EXISTS incidents (
+                incident_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                camera_id TEXT NOT NULL,
+                timestamp TEXT NOT NULL,
+                incident_type TEXT NOT NULL,
+                ai_confidence REAL NOT NULL CHECK (ai_confidence >= 0.0 AND ai_confidence <= 1.0),
+                status TEXT NOT NULL DEFAULT 'PENDING'
+                    CHECK (status IN ('PENDING', 'UNDER_INVESTIGATION', 'VERIFIED', 'FALSE_ALARM')),
+                description TEXT DEFAULT '',
+                video_path TEXT NOT NULL,
+                video_hash TEXT NOT NULL,
+                ledger_tx_id TEXT,
+                ledger_backend TEXT DEFAULT 'local',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (camera_id) REFERENCES cameras(camera_id)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_incidents_status ON incidents(status);
+            CREATE INDEX IF NOT EXISTS idx_incidents_camera_id ON incidents(camera_id);
+            CREATE INDEX IF NOT EXISTS idx_incidents_timestamp ON incidents(timestamp DESC);
+
+            CREATE TABLE IF NOT EXISTS incident_history (
+                history_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                incident_id INTEGER NOT NULL,
+                status TEXT NOT NULL,
+                notes TEXT DEFAULT '',
+                updated_at TEXT NOT NULL,
+                updated_by TEXT NOT NULL,
+                ledger_tx_id TEXT,
+                FOREIGN KEY (incident_id) REFERENCES incidents(incident_id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_incident_history_incident_id ON incident_history(incident_id);
+            """
+        )
+        self._sqlite_conn.commit()
+
+    def _ph(self) -> str:
+        return "%s" if self.backend == "postgres" else "?"
+
+    def _fetchall(self, query: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+        with self._lock:
+            if self.backend == "postgres":
+                assert self._pg_conn is not None
+                with self._pg_conn.cursor(cursor_factory=self._extras.RealDictCursor) as cur:
+                    cur.execute(query, params)
+                    return [self._normalize_row(dict(r)) for r in cur.fetchall()]
+            assert self._sqlite_conn is not None
+            cur = self._sqlite_conn.execute(query, params)
+            return [self._normalize_row(dict(r)) for r in cur.fetchall()]
+
+    def _fetchone(self, query: str, params: tuple[Any, ...] = ()) -> dict[str, Any] | None:
+        rows = self._fetchall(query, params)
+        return rows[0] if rows else None
+
+    def _execute(self, query: str, params: tuple[Any, ...] = ()) -> None:
+        with self._lock:
+            if self.backend == "postgres":
+                assert self._pg_conn is not None
+                with self._pg_conn.cursor() as cur:
+                    cur.execute(query, params)
+                self._pg_conn.commit()
+            else:
+                assert self._sqlite_conn is not None
+                self._sqlite_conn.execute(query, params)
+                self._sqlite_conn.commit()
+
+    @staticmethod
+    def _normalize_row(row: dict[str, Any]) -> dict[str, Any]:
+        for k, v in list(row.items()):
+            if isinstance(v, datetime):
+                row[k] = v.isoformat()
+            elif k == "video_hash" and isinstance(v, str):
+                row[k] = v.strip()
+        return row
+
+    def seed_cameras_from_file(self, config_path: Path) -> None:
+        if not config_path.is_file():
+            logger.warning("Camera config not found at %s", config_path)
+            return
+        cameras = json.loads(config_path.read_text(encoding="utf-8"))
+        ph = self._ph()
+        for cam in cameras:
+            if self.backend == "postgres":
+                self._execute(
+                    f"""
+                    INSERT INTO cameras (camera_id, name, area, lat, lng, rtsp_url, status)
+                    VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})
+                    ON CONFLICT (camera_id) DO UPDATE SET
+                        name = EXCLUDED.name,
+                        area = EXCLUDED.area,
+                        lat = EXCLUDED.lat,
+                        lng = EXCLUDED.lng,
+                        rtsp_url = EXCLUDED.rtsp_url,
+                        status = EXCLUDED.status
+                    """,
+                    (
+                        cam["camera_id"],
+                        cam["name"],
+                        cam["area"],
+                        float(cam["lat"]),
+                        float(cam["lng"]),
+                        cam.get("rtsp_url", ""),
+                        cam.get("status", "ONLINE"),
+                    ),
+                )
+            else:
+                self._execute(
+                    f"""
+                    INSERT INTO cameras (camera_id, name, area, lat, lng, rtsp_url, status)
+                    VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})
+                    ON CONFLICT(camera_id) DO UPDATE SET
+                        name = excluded.name,
+                        area = excluded.area,
+                        lat = excluded.lat,
+                        lng = excluded.lng,
+                        rtsp_url = excluded.rtsp_url,
+                        status = excluded.status
+                    """,
+                    (
+                        cam["camera_id"],
+                        cam["name"],
+                        cam["area"],
+                        float(cam["lat"]),
+                        float(cam["lng"]),
+                        cam.get("rtsp_url", ""),
+                        cam.get("status", "ONLINE"),
+                    ),
+                )
+
+    def list_cameras(self) -> list[dict[str, Any]]:
+        return self._fetchall("SELECT camera_id, name, area, lat, lng, rtsp_url, status FROM cameras ORDER BY camera_id")
+
+    def get_camera(self, camera_id: str) -> dict[str, Any] | None:
+        ph = self._ph()
+        return self._fetchone(
+            f"SELECT camera_id, name, area, lat, lng, rtsp_url, status FROM cameras WHERE camera_id = {ph}",
+            (camera_id,),
+        )
+
+    def create_incident(
+        self,
+        *,
+        camera_id: str,
+        incident_type: str,
+        ai_confidence: float,
+        video_path: str,
+        video_hash: str,
+        description: str = "",
+        timestamp: str | None = None,
+        ledger_backend: str = "local",
+    ) -> dict[str, Any]:
+        ts = timestamp or utc_now_iso()
+        now = utc_now_iso()
+        ph = self._ph()
+        with self._lock:
+            if self.backend == "postgres":
+                assert self._pg_conn is not None
+                with self._pg_conn.cursor() as cur:
+                    cur.execute(
+                        f"""
+                        INSERT INTO incidents
+                            (camera_id, timestamp, incident_type, ai_confidence, status, description, video_path, video_hash, ledger_backend)
+                        VALUES ({ph}, {ph}, {ph}, {ph}, 'PENDING', {ph}, {ph}, {ph}, {ph})
+                        RETURNING incident_id
+                        """,
+                        (camera_id, ts, incident_type, ai_confidence, description, video_path, video_hash, ledger_backend),
+                    )
+                    incident_id = int(cur.fetchone()[0])
+                    cur.execute(
+                        f"""
+                        INSERT INTO incident_history (incident_id, status, notes, updated_at, updated_by)
+                        VALUES ({ph}, 'PENDING', {ph}, {ph}, 'AI_System')
+                        """,
+                        (incident_id, "Flagged by automated detection pipeline", now),
+                    )
+                self._pg_conn.commit()
+            else:
+                assert self._sqlite_conn is not None
+                cur = self._sqlite_conn.execute(
+                    f"""
+                    INSERT INTO incidents
+                        (camera_id, timestamp, incident_type, ai_confidence, status, description, video_path, video_hash, ledger_backend, created_at)
+                    VALUES ({ph}, {ph}, {ph}, {ph}, 'PENDING', {ph}, {ph}, {ph}, {ph}, {ph})
+                    """,
+                    (
+                        camera_id,
+                        ts,
+                        incident_type,
+                        ai_confidence,
+                        description,
+                        video_path,
+                        video_hash,
+                        ledger_backend,
+                        now,
+                    ),
+                )
+                incident_id = int(cur.lastrowid)
+                self._sqlite_conn.execute(
+                    f"""
+                    INSERT INTO incident_history (incident_id, status, notes, updated_at, updated_by)
+                    VALUES ({ph}, 'PENDING', {ph}, {ph}, 'AI_System')
+                    """,
+                    (incident_id, "Flagged by automated detection pipeline", now),
+                )
+                self._sqlite_conn.commit()
+
+        created = self.get_incident(incident_id)
+        assert created is not None
+        return created
+
+    def attach_incident_tx(self, incident_id: int, tx_id: str, ledger_backend: str) -> None:
+        ph = self._ph()
+        self._execute(
+            f"UPDATE incidents SET ledger_tx_id = {ph}, ledger_backend = {ph} WHERE incident_id = {ph}",
+            (tx_id, ledger_backend, incident_id),
+        )
+        self._execute(
+            f"""
+            UPDATE incident_history
+            SET ledger_tx_id = {ph}
+            WHERE incident_id = {ph} AND status = 'PENDING' AND ledger_tx_id IS NULL
+            """,
+            (tx_id, incident_id),
+        )
+
+    def update_incident_status(
+        self,
+        *,
+        incident_id: int,
+        new_status: str,
+        reviewer: str,
+        notes: str = "",
+        ledger_tx_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        if not self.get_incident(incident_id):
+            return None
+        ph = self._ph()
+        now = utc_now_iso()
+        with self._lock:
+            if self.backend == "postgres":
+                assert self._pg_conn is not None
+                with self._pg_conn.cursor() as cur:
+                    cur.execute(
+                        f"UPDATE incidents SET status = {ph}, ledger_tx_id = COALESCE({ph}, ledger_tx_id) WHERE incident_id = {ph}",
+                        (new_status, ledger_tx_id, incident_id),
+                    )
+                    cur.execute(
+                        f"""
+                        INSERT INTO incident_history (incident_id, status, notes, updated_at, updated_by, ledger_tx_id)
+                        VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph})
+                        """,
+                        (incident_id, new_status, notes, now, reviewer, ledger_tx_id),
+                    )
+                self._pg_conn.commit()
+            else:
+                assert self._sqlite_conn is not None
+                self._sqlite_conn.execute(
+                    f"UPDATE incidents SET status = {ph}, ledger_tx_id = COALESCE({ph}, ledger_tx_id) WHERE incident_id = {ph}",
+                    (new_status, ledger_tx_id, incident_id),
+                )
+                self._sqlite_conn.execute(
+                    f"""
+                    INSERT INTO incident_history (incident_id, status, notes, updated_at, updated_by, ledger_tx_id)
+                    VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph})
+                    """,
+                    (incident_id, new_status, notes, now, reviewer, ledger_tx_id),
+                )
+                self._sqlite_conn.commit()
+        return self.get_incident(incident_id)
+
+    def list_incidents(
+        self,
+        *,
+        status: str | None = None,
+        camera_id: str | None = None,
+        incident_type: str | None = None,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        ph = self._ph()
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status:
+            clauses.append(f"i.status = {ph}")
+            params.append(status.upper())
+        if camera_id:
+            clauses.append(f"i.camera_id = {ph}")
+            params.append(camera_id)
+        if incident_type:
+            clauses.append(f"i.incident_type = {ph}")
+            params.append(incident_type)
+
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(min(max(limit, 1), 1000))
+        return self._fetchall(
+            f"""
+            SELECT
+                i.incident_id, i.camera_id, i.timestamp, i.incident_type,
+                i.ai_confidence, i.status, i.description, i.video_path,
+                i.video_hash, i.ledger_tx_id, i.ledger_backend, i.created_at,
+                c.name AS camera_name, c.area AS camera_area, c.lat, c.lng
+            FROM incidents i
+            JOIN cameras c ON c.camera_id = i.camera_id
+            {where_sql}
+            ORDER BY i.timestamp DESC, i.incident_id DESC
+            LIMIT {ph}
+            """,
+            tuple(params),
+        )
+
+    def get_incident(self, incident_id: int) -> dict[str, Any] | None:
+        ph = self._ph()
+        row = self._fetchone(
+            f"""
+            SELECT
+                i.incident_id, i.camera_id, i.timestamp, i.incident_type,
+                i.ai_confidence, i.status, i.description, i.video_path,
+                i.video_hash, i.ledger_tx_id, i.ledger_backend, i.created_at,
+                c.name AS camera_name, c.area AS camera_area, c.lat, c.lng
+            FROM incidents i
+            JOIN cameras c ON c.camera_id = i.camera_id
+            WHERE i.incident_id = {ph}
+            """,
+            (incident_id,),
+        )
+        if not row:
+            return None
+        row["history"] = self._fetchall(
+            f"""
+            SELECT history_id, incident_id, status, notes, updated_at, updated_by, ledger_tx_id
+            FROM incident_history
+            WHERE incident_id = {ph}
+            ORDER BY history_id ASC
+            """,
+            (incident_id,),
+        )
+        return row
+
+    def get_hotspots(self) -> list[dict[str, Any]]:
+        """Aggregate ONLY human-verified / under-investigation incidents for the crime hotspot map."""
+        return self._fetchall(
+            """
+            SELECT
+                c.camera_id,
+                c.name AS camera_name,
+                c.area AS area_name,
+                c.lat,
+                c.lng,
+                COUNT(i.incident_id) AS count,
+                MAX(i.timestamp) AS last_incident_at
+            FROM incidents i
+            JOIN cameras c ON c.camera_id = i.camera_id
+            WHERE i.status IN ('VERIFIED', 'UNDER_INVESTIGATION')
+            GROUP BY c.camera_id, c.name, c.area, c.lat, c.lng
+            ORDER BY count DESC
+            """
+        )
+
+    def get_summary(self) -> dict[str, Any]:
+        status_rows = self._fetchall(
+            "SELECT status, COUNT(*) AS count FROM incidents GROUP BY status ORDER BY status"
+        )
+        type_rows = self._fetchall(
+            """
+            SELECT incident_type, COUNT(*) AS count
+            FROM incidents
+            WHERE status IN ('VERIFIED', 'UNDER_INVESTIGATION')
+            GROUP BY incident_type
+            ORDER BY count DESC
+            """
+        )
+        camera_rows = self._fetchall(
+            """
+            SELECT c.camera_id, c.area, COUNT(i.incident_id) AS count
+            FROM cameras c
+            LEFT JOIN incidents i
+                ON i.camera_id = c.camera_id AND i.status IN ('VERIFIED', 'UNDER_INVESTIGATION')
+            GROUP BY c.camera_id, c.area
+            ORDER BY count DESC, c.camera_id ASC
+            """
+        )
+        by_status = {r["status"]: int(r["count"]) for r in status_rows}
+        total = sum(by_status.values())
+        return {
+            "total_incidents": total,
+            "by_status": {
+                "PENDING": by_status.get("PENDING", 0),
+                "UNDER_INVESTIGATION": by_status.get("UNDER_INVESTIGATION", 0),
+                "VERIFIED": by_status.get("VERIFIED", 0),
+                "FALSE_ALARM": by_status.get("FALSE_ALARM", 0),
+            },
+            "verified_by_type": [{"type": r["incident_type"], "count": int(r["count"])} for r in type_rows],
+            "verified_by_area": [
+                {"camera_id": r["camera_id"], "area": r["area"], "count": int(r["count"])} for r in camera_rows
+            ],
+        }
