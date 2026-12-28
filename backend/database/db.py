@@ -123,6 +123,22 @@ class IncidentRepository:
             );
 
             CREATE INDEX IF NOT EXISTS idx_incident_history_incident_id ON incident_history(incident_id);
+
+            CREATE TABLE IF NOT EXISTS police_alerts (
+                alert_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                incident_id INTEGER NOT NULL,
+                camera_id TEXT NOT NULL,
+                message TEXT NOT NULL,
+                severity TEXT NOT NULL DEFAULT 'HIGH',
+                status TEXT NOT NULL DEFAULT 'DISPATCHED'
+                    CHECK (status IN ('DISPATCHED', 'ACKNOWLEDGED')),
+                created_at TEXT NOT NULL,
+                acknowledged_by TEXT,
+                acknowledged_at TEXT,
+                FOREIGN KEY (incident_id) REFERENCES incidents(incident_id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_police_alerts_status ON police_alerts(status);
             """
         )
         self._sqlite_conn.commit()
@@ -221,7 +237,18 @@ class IncidentRepository:
                 )
 
     def list_cameras(self) -> list[dict[str, Any]]:
-        return self._fetchall("SELECT camera_id, name, area, lat, lng, rtsp_url, status FROM cameras ORDER BY camera_id")
+        return self._fetchall(
+            """
+            SELECT
+                c.camera_id, c.name, c.area, c.lat, c.lng, c.rtsp_url, c.status,
+                COUNT(i.incident_id) AS incident_count,
+                SUM(CASE WHEN i.status IN ('VERIFIED', 'UNDER_INVESTIGATION') THEN 1 ELSE 0 END) AS verified_count
+            FROM cameras c
+            LEFT JOIN incidents i ON i.camera_id = c.camera_id
+            GROUP BY c.camera_id, c.name, c.area, c.lat, c.lng, c.rtsp_url, c.status
+            ORDER BY c.camera_id
+            """
+        )
 
     def get_camera(self, camera_id: str) -> dict[str, Any] | None:
         ph = self._ph()
@@ -229,6 +256,73 @@ class IncidentRepository:
             f"SELECT camera_id, name, area, lat, lng, rtsp_url, status FROM cameras WHERE camera_id = {ph}",
             (camera_id,),
         )
+
+    def add_camera(
+        self,
+        *,
+        camera_id: str,
+        name: str,
+        area: str,
+        lat: float,
+        lng: float,
+        rtsp_url: str = "",
+        status: str = "ONLINE",
+    ) -> dict[str, Any]:
+        ph = self._ph()
+        self._execute(
+            f"""
+            INSERT INTO cameras (camera_id, name, area, lat, lng, rtsp_url, status)
+            VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})
+            """,
+            (camera_id, name, area, float(lat), float(lng), rtsp_url, status),
+        )
+        created = self.get_camera(camera_id)
+        assert created is not None
+        return created
+
+    def update_camera(
+        self,
+        camera_id: str,
+        *,
+        name: str,
+        area: str,
+        lat: float,
+        lng: float,
+        rtsp_url: str,
+        status: str,
+    ) -> dict[str, Any] | None:
+        if not self.get_camera(camera_id):
+            return None
+        ph = self._ph()
+        self._execute(
+            f"""
+            UPDATE cameras
+            SET name = {ph}, area = {ph}, lat = {ph}, lng = {ph}, rtsp_url = {ph}, status = {ph}
+            WHERE camera_id = {ph}
+            """,
+            (name, area, float(lat), float(lng), rtsp_url, status, camera_id),
+        )
+        return self.get_camera(camera_id)
+
+    def delete_camera(self, camera_id: str) -> tuple[bool, str]:
+        if not self.get_camera(camera_id):
+            return False, "not_found"
+        ph = self._ph()
+        row = self._fetchone(f"SELECT COUNT(*) AS cnt FROM incidents WHERE camera_id = {ph}", (camera_id,))
+        if row and int(row["cnt"]) > 0:
+            return False, f"Camera {camera_id} has {int(row['cnt'])} linked incident(s) and cannot be deleted."
+        self._execute(f"DELETE FROM cameras WHERE camera_id = {ph}", (camera_id,))
+        return True, "deleted"
+
+    def update_camera_status(self, camera_id: str, status: str) -> dict[str, Any] | None:
+        if not self.get_camera(camera_id):
+            return None
+        ph = self._ph()
+        self._execute(
+            f"UPDATE cameras SET status = {ph} WHERE camera_id = {ph}",
+            (status, camera_id),
+        )
+        return self.get_camera(camera_id)
 
     def create_incident(
         self,
@@ -361,12 +455,155 @@ class IncidentRepository:
                 self._sqlite_conn.commit()
         return self.get_incident(incident_id)
 
+    def edit_incident(
+        self,
+        *,
+        incident_id: int,
+        camera_id: str | None = None,
+        incident_type: str | None = None,
+        description: str | None = None,
+        editor: str = "Operator_1",
+    ) -> dict[str, Any] | None:
+        existing = self.get_incident(incident_id)
+        if not existing:
+            return None
+        new_cam = camera_id or existing["camera_id"]
+        new_type = incident_type or existing["incident_type"]
+        new_desc = description if description is not None else existing["description"]
+        ph = self._ph()
+        now = utc_now_iso()
+        with self._lock:
+            if self.backend == "postgres":
+                assert self._pg_conn is not None
+                with self._pg_conn.cursor() as cur:
+                    cur.execute(
+                        f"UPDATE incidents SET camera_id = {ph}, incident_type = {ph}, description = {ph} WHERE incident_id = {ph}",
+                        (new_cam, new_type, new_desc, incident_id),
+                    )
+                    cur.execute(
+                        f"""
+                        INSERT INTO incident_history (incident_id, status, notes, updated_at, updated_by)
+                        VALUES ({ph}, {ph}, {ph}, {ph}, {ph})
+                        """,
+                        (incident_id, existing["status"], f"Edited metadata (camera={new_cam}, type={new_type})", now, editor),
+                    )
+                self._pg_conn.commit()
+            else:
+                assert self._sqlite_conn is not None
+                self._sqlite_conn.execute(
+                    f"UPDATE incidents SET camera_id = {ph}, incident_type = {ph}, description = {ph} WHERE incident_id = {ph}",
+                    (new_cam, new_type, new_desc, incident_id),
+                )
+                self._sqlite_conn.execute(
+                    f"""
+                    INSERT INTO incident_history (incident_id, status, notes, updated_at, updated_by)
+                    VALUES ({ph}, {ph}, {ph}, {ph}, {ph})
+                    """,
+                    (incident_id, existing["status"], f"Edited metadata (camera={new_cam}, type={new_type})", now, editor),
+                )
+                self._sqlite_conn.commit()
+        return self.get_incident(incident_id)
+
+    def delete_incident(self, incident_id: int) -> bool:
+        if not self.get_incident(incident_id):
+            return False
+        ph = self._ph()
+        self._execute(f"DELETE FROM incidents WHERE incident_id = {ph}", (incident_id,))
+        return True
+
+    def create_police_alert(
+        self,
+        *,
+        incident_id: int,
+        camera_id: str,
+        message: str,
+        severity: str = "HIGH",
+    ) -> dict[str, Any]:
+        ph = self._ph()
+        now = utc_now_iso()
+        with self._lock:
+            if self.backend == "postgres":
+                assert self._pg_conn is not None
+                with self._pg_conn.cursor() as cur:
+                    cur.execute(
+                        f"""
+                        INSERT INTO police_alerts (incident_id, camera_id, message, severity, status, created_at)
+                        VALUES ({ph}, {ph}, {ph}, {ph}, 'DISPATCHED', {ph})
+                        RETURNING alert_id
+                        """,
+                        (incident_id, camera_id, message, severity, now),
+                    )
+                    alert_id = int(cur.fetchone()[0])
+                self._pg_conn.commit()
+            else:
+                assert self._sqlite_conn is not None
+                cur = self._sqlite_conn.execute(
+                    f"""
+                    INSERT INTO police_alerts (incident_id, camera_id, message, severity, status, created_at)
+                    VALUES ({ph}, {ph}, {ph}, {ph}, 'DISPATCHED', {ph})
+                    """,
+                    (incident_id, camera_id, message, severity, now),
+                )
+                alert_id = int(cur.lastrowid)
+                self._sqlite_conn.commit()
+        row = self._fetchone(f"SELECT * FROM police_alerts WHERE alert_id = {ph}", (alert_id,))
+        assert row is not None
+        return row
+
+    def list_police_alerts(self, status: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        ph = self._ph()
+        if status:
+            return self._fetchall(
+                f"SELECT * FROM police_alerts WHERE status = {ph} ORDER BY alert_id DESC LIMIT {ph}",
+                (status.upper(), min(max(limit, 1), 500)),
+            )
+        return self._fetchall(
+            f"SELECT * FROM police_alerts ORDER BY alert_id DESC LIMIT {ph}",
+            (min(max(limit, 1), 500),),
+        )
+
+    def acknowledge_police_alert(self, alert_id: int, acknowledged_by: str) -> dict[str, Any] | None:
+        ph = self._ph()
+        existing = self._fetchone(f"SELECT * FROM police_alerts WHERE alert_id = {ph}", (alert_id,))
+        if not existing:
+            return None
+        now = utc_now_iso()
+        self._execute(
+            f"""
+            UPDATE police_alerts
+            SET status = 'ACKNOWLEDGED', acknowledged_by = {ph}, acknowledged_at = {ph}
+            WHERE alert_id = {ph}
+            """,
+            (acknowledged_by, now, alert_id),
+        )
+        return self._fetchone(f"SELECT * FROM police_alerts WHERE alert_id = {ph}", (alert_id,))
+
+    def reset_incidents_and_alerts(self) -> None:
+        with self._lock:
+            if self.backend == "postgres":
+                assert self._pg_conn is not None
+                with self._pg_conn.cursor() as cur:
+                    cur.execute("TRUNCATE TABLE police_alerts, incident_history, incidents RESTART IDENTITY CASCADE")
+                self._pg_conn.commit()
+            else:
+                assert self._sqlite_conn is not None
+                self._sqlite_conn.executescript(
+                    """
+                    DELETE FROM police_alerts;
+                    DELETE FROM incident_history;
+                    DELETE FROM incidents;
+                    DELETE FROM sqlite_sequence WHERE name IN ('incidents', 'incident_history', 'police_alerts');
+                    """
+                )
+                self._sqlite_conn.commit()
+
     def list_incidents(
         self,
         *,
         status: str | None = None,
         camera_id: str | None = None,
         incident_type: str | None = None,
+        search: str | None = None,
         limit: int = 200,
     ) -> list[dict[str, Any]]:
         ph = self._ph()
@@ -380,7 +617,15 @@ class IncidentRepository:
             params.append(camera_id)
         if incident_type:
             clauses.append(f"i.incident_type = {ph}")
-            params.append(incident_type)
+            params.append(incident_type.lower())
+        if search and search.strip():
+            like_val = f"%{search.strip().lower()}%"
+            clauses.append(
+                f"(LOWER(i.description) LIKE {ph} OR LOWER(i.camera_id) LIKE {ph} "
+                f"OR LOWER(c.area) LIKE {ph} OR LOWER(i.incident_type) LIKE {ph} "
+                f"OR LOWER(i.video_hash) LIKE {ph})"
+            )
+            params.extend([like_val, like_val, like_val, like_val, like_val])
 
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         params.append(min(max(limit, 1), 1000))
@@ -471,6 +716,24 @@ class IncidentRepository:
             ORDER BY count DESC, c.camera_id ASC
             """
         )
+        verified_ts_rows = self._fetchall(
+            """
+            SELECT timestamp
+            FROM incidents
+            WHERE status IN ('VERIFIED', 'UNDER_INVESTIGATION')
+            """
+        )
+        hourly_counts = [0] * 24
+        for row in verified_ts_rows:
+            raw_ts = row.get("timestamp")
+            if not raw_ts:
+                continue
+            try:
+                dt = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00"))
+                hourly_counts[dt.hour] += 1
+            except ValueError:
+                continue
+
         by_status = {r["status"]: int(r["count"]) for r in status_rows}
         total = sum(by_status.values())
         return {
@@ -485,4 +748,5 @@ class IncidentRepository:
             "verified_by_area": [
                 {"camera_id": r["camera_id"], "area": r["area"], "count": int(r["count"])} for r in camera_rows
             ],
+            "hourly_trend": [{"hour": f"{h:02d}:00", "count": hourly_counts[h]} for h in range(24)],
         }

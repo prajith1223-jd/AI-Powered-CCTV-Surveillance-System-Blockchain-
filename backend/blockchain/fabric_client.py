@@ -81,6 +81,14 @@ class LedgerClient:
         store = self._read_local_store()
         return store["state"].get(iid)
 
+    def reset_local_ledger(self) -> bool:
+        """Reset local JSON ledger (demo/testing only). Live Hyperledger Fabric is immutable."""
+        if self.backend != "local":
+            return False
+        with self._lock:
+            self._write_local_store({"chain": [], "state": {}})
+        return True
+
     def list_entries(self) -> dict[str, Any]:
         """Return all ledger records and chain-integrity verification status."""
         if self.backend == "fabric":

@@ -26,9 +26,44 @@ function BarList({ items, labelKey, valueKey, emptyText }) {
   );
 }
 
+function HourlySparkBars({ items }) {
+  if (!items || items.length === 0) return null;
+  const maxVal = Math.max(...items.map((x) => Number(x.count) || 0), 1);
+  const total = items.reduce((acc, x) => acc + (Number(x.count) || 0), 0);
+  if (total === 0) {
+    return <div className="empty-state">No verified activity timeline yet.</div>;
+  }
+  return (
+    <div>
+      <div className="hourly-chart" role="img" aria-label="Verified incidents by hour of day (UTC)">
+        {items.map((item) => {
+          const val = Number(item.count) || 0;
+          const hPct = val > 0 ? Math.max(12, Math.round((val / maxVal) * 100)) : 4;
+          return (
+            <div key={item.hour} className="hourly-col" title={`${item.hour} UTC — ${val} incident(s)`}>
+              <div
+                className={`hourly-bar ${val > 0 ? 'has-data' : ''}`}
+                style={{ height: `${hPct}%` }}
+              />
+            </div>
+          );
+        })}
+      </div>
+      <div className="hourly-axis mono">
+        <span>00h</span>
+        <span>06h</span>
+        <span>12h</span>
+        <span>18h</span>
+        <span>23h</span>
+      </div>
+    </div>
+  );
+}
+
 export default function AnalyticsPanel({ summary }) {
   const byType = summary?.verified_by_type || [];
   const byArea = (summary?.verified_by_area || []).filter((a) => a.count > 0);
+  const hourly = summary?.hourly_trend || [];
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -60,6 +95,16 @@ export default function AnalyticsPanel({ summary }) {
           valueKey="count"
           emptyText="Verify incidents to populate hotspots."
         />
+      </div>
+
+      <div className="card">
+        <div className="card-header">
+          <div>
+            <h2>Peak Activity Hours (UTC)</h2>
+            <div className="card-sub">24-hour distribution of verified incidents</div>
+          </div>
+        </div>
+        <HourlySparkBars items={hourly} />
       </div>
     </div>
   );

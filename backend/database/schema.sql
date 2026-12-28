@@ -44,3 +44,18 @@ CREATE TABLE IF NOT EXISTS incident_history (
 );
 
 CREATE INDEX IF NOT EXISTS idx_incident_history_incident_id ON incident_history(incident_id);
+
+CREATE TABLE IF NOT EXISTS police_alerts (
+    alert_id SERIAL PRIMARY KEY,
+    incident_id INT NOT NULL REFERENCES incidents(incident_id) ON DELETE CASCADE,
+    camera_id VARCHAR(50) NOT NULL,
+    message TEXT NOT NULL,
+    severity VARCHAR(20) NOT NULL DEFAULT 'HIGH',
+    status VARCHAR(20) NOT NULL DEFAULT 'DISPATCHED'
+        CHECK (status IN ('DISPATCHED', 'ACKNOWLEDGED')),
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    acknowledged_by VARCHAR(80),
+    acknowledged_at TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_police_alerts_status ON police_alerts(status);

@@ -1,56 +1,164 @@
 [
   {
     "camera_id": "CAM-01",
-    "name": "Central Station North Gate",
-    "area": "Central District",
-    "lat": 12.9784,
-    "lng": 77.5712,
-    "rtsp_url": "rtsp://example.local/stream/cam01",
+    "name": "Pondy Bazaar Main Entrance",
+    "area": "T. Nagar",
+    "lat": 13.0418,
+    "lng": 80.2341,
+    "rtsp_url": "rtsp://example.local/chennai/cam01",
     "status": "ONLINE"
   },
   {
     "camera_id": "CAM-02",
-    "name": "Market Square Crosswalk",
-    "area": "Old Market",
-    "lat": 12.9634,
-    "lng": 77.5765,
-    "rtsp_url": "rtsp://example.local/stream/cam02",
+    "name": "Panagal Park Signal",
+    "area": "T. Nagar",
+    "lat": 13.0382,
+    "lng": 80.2337,
+    "rtsp_url": "rtsp://example.local/chennai/cam02",
     "status": "ONLINE"
   },
   {
     "camera_id": "CAM-03",
-    "name": "MG Road Metro Plaza",
-    "area": "Commercial Hub",
-    "lat": 12.9756,
-    "lng": 77.6066,
-    "rtsp_url": "rtsp://example.local/stream/cam03",
+    "name": "Chennai Central Station Gate",
+    "area": "Park Town",
+    "lat": 13.0827,
+    "lng": 80.2755,
+    "rtsp_url": "rtsp://example.local/chennai/cam03",
     "status": "ONLINE"
   },
   {
     "camera_id": "CAM-04",
-    "name": "Tech Park West Entry",
-    "area": "Koramangala",
-    "lat": 12.9352,
-    "lng": 77.6245,
-    "rtsp_url": "rtsp://example.local/stream/cam04",
+    "name": "Egmore Railway Plaza",
+    "area": "Egmore",
+    "lat": 13.0785,
+    "lng": 80.2610,
+    "rtsp_url": "rtsp://example.local/chennai/cam04",
     "status": "ONLINE"
   },
   {
     "camera_id": "CAM-05",
-    "name": "Civic Bus Terminal Bay 4",
-    "area": "Majestic",
-    "lat": 12.9779,
-    "lng": 77.5728,
-    "rtsp_url": "rtsp://example.local/stream/cam05",
+    "name": "Marina Beach Lighthouse Promenade",
+    "area": "Mylapore",
+    "lat": 13.0499,
+    "lng": 80.2824,
+    "rtsp_url": "rtsp://example.local/chennai/cam05",
     "status": "ONLINE"
   },
   {
     "camera_id": "CAM-06",
-    "name": "Indiranagar 100ft Junction",
-    "area": "Indiranagar",
-    "lat": 12.9719,
-    "lng": 77.6412,
-    "rtsp_url": "rtsp://example.local/stream/cam06",
+    "name": "Anna Nagar Roundtana Junction",
+    "area": "Anna Nagar",
+    "lat": 13.0850,
+    "lng": 80.2101,
+    "rtsp_url": "rtsp://example.local/chennai/cam06",
+    "status": "ONLINE"
+  },
+  {
+    "camera_id": "CAM-07",
+    "name": "CMBT Bus Terminus Bay 3",
+    "area": "Koyambedu",
+    "lat": 13.0694,
+    "lng": 80.2055,
+    "rtsp_url": "rtsp://example.local/chennai/cam07",
+    "status": "ONLINE"
+  },
+  {
+    "camera_id": "CAM-08",
+    "name": "Vijayanagar Bus Junction",
+    "area": "Velachery",
+    "lat": 12.9791,
+    "lng": 80.2209,
+    "rtsp_url": "rtsp://example.local/chennai/cam08",
+    "status": "ONLINE"
+  },
+  {
+    "camera_id": "CAM-09",
+    "name": "Sardar Patel Road Signal",
+    "area": "Adyar",
+    "lat": 13.0067,
+    "lng": 80.2565,
+    "rtsp_url": "rtsp://example.local/chennai/cam09",
+    "status": "ONLINE"
+  },
+  {
+    "camera_id": "CAM-10",
+    "name": "Kathipara Flyover North Entry",
+    "area": "Guindy",
+    "lat": 13.0067,
+    "lng": 80.2029,
+    "rtsp_url": "rtsp://example.local/chennai/cam10",
+    "status": "ONLINE"
+  },
+  {
+    "camera_id": "CAM-11",
+    "name": "Kapaleeshwarar Tank East",
+    "area": "Mylapore",
+    "lat": 13.0339,
+    "lng": 80.2699,
+    "rtsp_url": "rtsp://example.local/chennai/cam11",
+    "status": "ONLINE"
+  },
+  {
+    "camera_id": "CAM-12",
+    "name": "Nungambakkam High Road Crossing",
+    "area": "Nungambakkam",
+    "lat": 13.0569,
+    "lng": 80.2425,
+    "rtsp_url": "rtsp://example.local/chennai/cam12",
+    "status": "MAINTENANCE"
+  },
+  {
+    "camera_id": "CAM-13",
+    "name": "Tambaram West Bus Stand",
+    "area": "Tambaram",
+    "lat": 12.9249,
+    "lng": 80.1000,
+    "rtsp_url": "rtsp://example.local/chennai/cam13",
+    "status": "ONLINE"
+  },
+  {
+    "camera_id": "CAM-14",
+    "name": "Sholinganallur OMR Signal",
+    "area": "OMR / Sholinganallur",
+    "lat": 12.9010,
+    "lng": 80.2279,
+    "rtsp_url": "rtsp://example.local/chennai/cam14",
+    "status": "ONLINE"
+  },
+  {
+    "camera_id": "CAM-15",
+    "name": "Chromepet GST Road Crossing",
+    "area": "Chromepet",
+    "lat": 12.9516,
+    "lng": 80.1462,
+    "rtsp_url": "rtsp://example.local/chennai/cam15",
+    "status": "ONLINE"
+  },
+  {
+    "camera_id": "CAM-16",
+    "name": "Elliot's Beach Promenade",
+    "area": "Besant Nagar",
+    "lat": 13.0002,
+    "lng": 80.2712,
+    "rtsp_url": "rtsp://example.local/chennai/cam16",
+    "status": "ONLINE"
+  },
+  {
+    "camera_id": "CAM-17",
+    "name": "Porur Mount Poonamallee Junction",
+    "area": "Porur",
+    "lat": 13.0382,
+    "lng": 80.1565,
+    "rtsp_url": "rtsp://example.local/chennai/cam17",
+    "status": "OFFLINE"
+  },
+  {
+    "camera_id": "CAM-18",
+    "name": "Thiruvanmiyur MRTS Plaza",
+    "area": "Thiruvanmiyur",
+    "lat": 12.9893,
+    "lng": 80.2597,
+    "rtsp_url": "rtsp://example.local/chennai/cam18",
     "status": "ONLINE"
   }
 ]

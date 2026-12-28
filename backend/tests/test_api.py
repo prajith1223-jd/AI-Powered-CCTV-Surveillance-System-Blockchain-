@@ -18,7 +18,9 @@ from backend.detectors.heuristics import analyze_person_boxes, compute_iou
 from backend.utils.hashing import sha256_file
 
 
-async def _asgi_request(app, method: str, path: str, body: dict | None = None, query: str = "") -> tuple[int, dict | list]:
+async def _asgi_request(
+    app, method: str, path: str, body: dict | None = None, query: str = ""
+) -> tuple[int, dict | list | str]:
     raw_body = json.dumps(body).encode("utf-8") if body is not None else b""
     headers = [(b"content-type", b"application/json")] if body is not None else []
     scope = {
@@ -37,6 +39,7 @@ async def _asgi_request(app, method: str, path: str, body: dict | None = None, q
 
     sent = False
     status_code = 500
+    resp_headers: dict[str, str] = {}
     chunks: list[bytes] = []
 
     async def receive():
@@ -50,12 +53,17 @@ async def _asgi_request(app, method: str, path: str, body: dict | None = None, q
         nonlocal status_code
         if message["type"] == "http.response.start":
             status_code = message["status"]
+            for k, v in message.get("headers", []):
+                resp_headers[k.decode("latin1").lower()] = v.decode("latin1")
         elif message["type"] == "http.response.body":
             chunks.append(message.get("body", b""))
 
     await app(scope, receive, send)
     raw = b"".join(chunks).decode("utf-8")
-    return status_code, json.loads(raw) if raw else {}
+    ctype = resp_headers.get("content-type", "")
+    if "application/json" in ctype:
+        return status_code, json.loads(raw) if raw else {}
+    return status_code, raw
 
 
 class TestHeuristics(unittest.TestCase):
@@ -224,6 +232,187 @@ class TestBackendFlow(unittest.TestCase):
         # CAM-06 is seeded solely as FALSE_ALARM, must not appear in hotspots
         cam_ids = {h["camera_id"] for h in hotspots}
         self.assertNotIn("CAM-06", cam_ids)
+
+    def test_new_features_cameras_simulate_export_report_audit_and_hourly(self):
+        # 1. Create camera & toggle status
+        code, cam = self.req(
+            "POST",
+            "/cameras",
+            {
+                "camera_id": "CAM-99",
+                "name": "Whitefield Test Gate",
+                "area": "Whitefield",
+                "lat": 12.9698,
+                "lng": 77.75,
+            },
+        )
+        self.assertEqual(code, 201)
+        self.assertEqual(cam["camera_id"], "CAM-99")
+
+        code, cam_upd = self.req("PATCH", "/cameras/CAM-99/status", {"status": "MAINTENANCE"})
+        self.assertEqual(code, 200)
+        self.assertEqual(cam_upd["status"], "MAINTENANCE")
+
+        # 2. Simulate live alert on the new camera
+        code, sim = self.req(
+            "POST",
+            "/incidents/simulate",
+            {
+                "camera_id": "CAM-99",
+                "incident_type": "intrusion",
+                "confidence": 0.92,
+                "description": "=FORMULA_CHECK perimeter breach",
+            },
+        )
+        self.assertEqual(code, 201)
+        self.assertEqual(sim["camera_id"], "CAM-99")
+
+        # 3. Search filter
+        code, hits = self.req("GET", "/incidents", query="search=perimeter")
+        self.assertEqual(code, 200)
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0]["incident_id"], sim["incident_id"])
+
+        # 4. CSV export contains header and neutralized formula cell
+        code, csv_text = self.req("GET", "/incidents/export", query="camera_id=CAM-99")
+        self.assertEqual(code, 200)
+        self.assertIn("incident_id,camera_id", csv_text)
+        self.assertIn("[SIMULATED] =FORMULA_CHECK", csv_text)
+
+        # 5. Forensic JSON report
+        code, report = self.req("GET", f"/incidents/{sim['incident_id']}/report")
+        self.assertEqual(code, 200)
+        self.assertTrue(report["integrity_verification"]["verified"])
+        self.assertEqual(report["incident"]["incident_id"], sim["incident_id"])
+
+        # 6. Verify hourly trend in summary
+        self.req(
+            "PUT",
+            f"/incidents/{sim['incident_id']}/status",
+            {"new_status": "VERIFIED", "reviewer": "Officer_Rao"},
+        )
+        code, summary = self.req("GET", "/analytics/summary")
+        self.assertEqual(code, 200)
+        self.assertEqual(len(summary["hourly_trend"]), 24)
+        self.assertEqual(sum(h["count"] for h in summary["hourly_trend"]), 1)
+
+        # 7. Batch audit passes before tamper, catches after tamper
+        code, audit_ok = self.req("GET", "/ledger/audit")
+        self.assertEqual(code, 200)
+        self.assertTrue(audit_ok["all_ok"])
+        self.assertEqual(audit_ok["verified_count"], 1)
+
+        clip = self.settings.project_root / sim["video_path"]
+        clip.write_text("CORRUPTED BY TEST", encoding="utf-8")
+        code, audit_bad = self.req("GET", "/ledger/audit")
+        self.assertEqual(code, 200)
+        self.assertFalse(audit_bad["all_ok"])
+        self.assertEqual(audit_bad["tampered_count"], 1)
+
+    def test_full_crud_bulk_alerts_upload_and_reset(self):
+        # 1. Create, edit, and attempt delete camera
+        self.req(
+            "POST",
+            "/cameras",
+            {"camera_id": "CAM-55", "name": "Temp Cam", "area": "Adyar", "lat": 13.0067, "lng": 80.2565},
+        )
+        code, edited_cam = self.req(
+            "PUT",
+            "/cameras/CAM-55",
+            {
+                "name": "Adyar Updated Cam",
+                "area": "Adyar",
+                "lat": 13.007,
+                "lng": 80.257,
+                "rtsp_url": "rtsp://example/cam55",
+                "status": "ONLINE",
+            },
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(edited_cam["name"], "Adyar Updated Cam")
+
+        # 2. Binary clip upload (zero python-multipart)
+        raw_scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/incidents/upload",
+            "raw_path": b"/incidents/upload",
+            "query_string": b"camera_id=CAM-55&incident_type=fight&confidence=0.88&filename=test_clip.mp4&description=Uploaded",
+            "headers": [(b"content-type", b"video/mp4")],
+            "client": ("127.0.0.1", 12345),
+            "server": ("testserver", 80),
+        }
+        sent = False
+        up_status = 500
+        up_chunks: list[bytes] = []
+
+        async def _recv():
+            nonlocal sent
+            if not sent:
+                sent = True
+                return {"type": "http.request", "body": b"FAKE-MP4-BYTES", "more_body": False}
+            return {"type": "http.disconnect"}
+
+        async def _send(msg):
+            nonlocal up_status
+            if msg["type"] == "http.response.start":
+                up_status = msg["status"]
+            elif msg["type"] == "http.response.body":
+                up_chunks.append(msg.get("body", b""))
+
+        asyncio.run(self.app(raw_scope, _recv, _send))
+        self.assertEqual(up_status, 201)
+        uploaded = json.loads(b"".join(up_chunks).decode("utf-8"))
+        inc_id = uploaded["incident_id"]
+
+        # 3. Camera with linked incident cannot be deleted (409)
+        code, _err = self.req("DELETE", "/cameras/CAM-55")
+        self.assertEqual(code, 409)
+
+        # 4. Police dispatch alert persisted & acknowledged
+        code, alerts = self.req("GET", "/alerts", query="status=DISPATCHED")
+        self.assertEqual(code, 200)
+        self.assertEqual(len(alerts), 1)
+        code, ack = self.req("POST", f"/alerts/{alerts[0]['alert_id']}/acknowledge", {"reviewer": "Officer_Rao"})
+        self.assertEqual(code, 200)
+        self.assertEqual(ack["status"], "ACKNOWLEDGED")
+
+        # 5. Edit incident metadata
+        code, edited_inc = self.req(
+            "PATCH",
+            f"/incidents/{inc_id}",
+            {"incident_type": "snatching", "description": "Updated desc", "editor": "Officer_Rao"},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(edited_inc["incident_type"], "snatching")
+        self.assertEqual(edited_inc["description"], "Updated desc")
+
+        # 6. Bulk status update
+        code, bulk = self.req(
+            "POST",
+            "/incidents/bulk-status",
+            {"incident_ids": [inc_id], "new_status": "VERIFIED", "reviewer": "Officer_Rao"},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(bulk["updated_count"], 1)
+
+        # 7. Delete incident -> now camera deletion succeeds
+        code, deleted = self.req("DELETE", f"/incidents/{inc_id}")
+        self.assertEqual(code, 200)
+        self.assertTrue(deleted["deleted"])
+
+        code, cam_del = self.req("DELETE", "/cameras/CAM-55")
+        self.assertEqual(code, 200)
+        self.assertTrue(cam_del["deleted"])
+
+        # 8. Admin reset & reseed Chennai demo data
+        code, reset = self.req("POST", "/admin/reset-demo", {"reseed": True})
+        self.assertEqual(code, 200)
+        self.assertTrue(reset["ledger_reset"])
+        self.assertGreater(reset["seeded"], 10)
 
 
 if __name__ == "__main__":

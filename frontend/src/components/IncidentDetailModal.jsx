@@ -1,10 +1,23 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api.js';
+import { formatDateTime } from '../preferences.js';
 
-export default function IncidentDetailModal({ incidentId, reviewer, onClose, onStatusUpdated }) {
+const TYPES = ['fight', 'snatching', 'fall', 'crowd_disturbance', 'intrusion'];
+
+export default function IncidentDetailModal({
+  incidentId,
+  cameras = [],
+  reviewer,
+  timeZone,
+  onClose,
+  onStatusUpdated,
+  onDeleted,
+}) {
   const [incident, setIncident] = useState(null);
   const [integrity, setIntegrity] = useState(null);
   const [notes, setNotes] = useState('');
+  const [editing, setEditing] = useState(false);
+  const [editForm, setEditForm] = useState({ camera_id: '', incident_type: '', description: '' });
   const [loading, setLoading] = useState(true);
   const [checking, setChecking] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -15,10 +28,17 @@ export default function IncidentDetailModal({ incidentId, reviewer, onClose, onS
     setLoading(true);
     setError('');
     setIntegrity(null);
+    setEditing(false);
     api
       .incident(incidentId)
       .then((data) => {
-        if (active) setIncident(data);
+        if (!active) return;
+        setIncident(data);
+        setEditForm({
+          camera_id: data.camera_id,
+          incident_type: data.incident_type,
+          description: data.description || '',
+        });
       })
       .catch((err) => {
         if (active) setError(err.message);
@@ -60,7 +80,43 @@ export default function IncidentDetailModal({ incidentId, reviewer, onClose, onS
     }
   };
 
-  const isMp4 = incident?.video_path?.toLowerCase().endsWith('.mp4');
+  const handleSaveEdit = async (e) => {
+    e.preventDefault();
+    setSaving(true);
+    setError('');
+    try {
+      await api.editIncident(incidentId, { ...editForm, editor: reviewer || 'Operator_1' });
+      const refreshed = await api.incident(incidentId);
+      setIncident(refreshed);
+      setEditing(false);
+      onStatusUpdated('UPDATED');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    const ok = window.confirm(
+      `Delete incident #${incidentId} from the database?\n\nNote: Blockchain / hash-chained ledger blocks remain immutable for audit integrity.`
+    );
+    if (!ok) return;
+    setSaving(true);
+    setError('');
+    try {
+      await api.deleteIncident(incidentId);
+      onDeleted?.(incidentId);
+      onClose();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const lowerPath = incident?.video_path?.toLowerCase() || '';
+  const isVideo = lowerPath.endsWith('.mp4') || lowerPath.endsWith('.webm') || lowerPath.endsWith('.mov');
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -74,7 +130,14 @@ export default function IncidentDetailModal({ incidentId, reviewer, onClose, onS
               </div>
             )}
           </div>
-          <button className="btn" onClick={onClose}>Close</button>
+          <div className="actions-cell">
+            {incident && (
+              <button className="btn" onClick={() => setEditing((v) => !v)}>
+                {editing ? 'Cancel Edit' : 'Edit'}
+              </button>
+            )}
+            <button className="btn" onClick={onClose}>Close</button>
+          </div>
         </div>
 
         {loading && <div className="empty-state">Loading incident details…</div>}
@@ -89,11 +152,53 @@ export default function IncidentDetailModal({ incidentId, reviewer, onClose, onS
               <span className="chip">Ledger: {incident.ledger_backend}</span>
             </div>
 
-            {incident.description && (
-              <p style={{ fontSize: '0.86rem', color: '#cbd5e1', marginTop: 4 }}>{incident.description}</p>
+            {editing ? (
+              <form onSubmit={handleSaveEdit} className="hash-box" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <label className="form-field">
+                  <span>Camera</span>
+                  <select
+                    className="input"
+                    value={editForm.camera_id}
+                    onChange={(e) => setEditForm((f) => ({ ...f, camera_id: e.target.value }))}
+                  >
+                    {cameras.map((c) => (
+                      <option key={c.camera_id} value={c.camera_id}>{c.camera_id} — {c.area}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="form-field">
+                  <span>Incident Type</span>
+                  <select
+                    className="input"
+                    value={editForm.incident_type}
+                    onChange={(e) => setEditForm((f) => ({ ...f, incident_type: e.target.value }))}
+                  >
+                    {TYPES.map((t) => (
+                      <option key={t} value={t}>{t.replaceAll('_', ' ')}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="form-field">
+                  <span>Description</span>
+                  <input
+                    className="input"
+                    value={editForm.description}
+                    onChange={(e) => setEditForm((f) => ({ ...f, description: e.target.value }))}
+                  />
+                </label>
+                <div className="actions-cell">
+                  <button className="btn primary" type="submit" disabled={saving}>
+                    {saving ? 'Saving…' : 'Save Metadata'}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              incident.description && (
+                <p style={{ fontSize: '0.86rem', color: 'var(--text)', marginTop: 4 }}>{incident.description}</p>
+              )
             )}
 
-            {isMp4 ? (
+            {isVideo ? (
               <video
                 src={api.videoUrl(incident.incident_id)}
                 controls
@@ -103,7 +208,7 @@ export default function IncidentDetailModal({ incidentId, reviewer, onClose, onS
               <div className="hash-box">
                 Evidence file: <strong>{incident.video_path}</strong>
                 <div className="card-sub" style={{ marginTop: 4 }}>
-                  Non-MP4 placeholder/demo clip. Live clips saved by <code>backend/detectors/detect.py</code> render as HTML5 video here.
+                  Non-video placeholder/demo clip. Upload an MP4/WebM clip in <strong>Simulator &amp; Detector</strong> or run <code>backend/detectors/detect.py</code> for video playback.
                 </div>
               </div>
             )}
@@ -117,7 +222,20 @@ export default function IncidentDetailModal({ incidentId, reviewer, onClose, onS
               <button className="btn primary" disabled={checking} onClick={handleVerifyHash}>
                 {checking ? 'Checking…' : 'Verify SHA-256 Integrity'}
               </button>
-              <span className="card-sub">Re-hashes file on disk and compares against DB &amp; blockchain ledger.</span>
+              <a
+                className="btn"
+                href={api.reportUrl(incident.incident_id)}
+                download={`incident_${incident.incident_id}_evidence_report.json`}
+                style={{ textDecoration: 'none' }}
+              >
+                Download Forensic Report (JSON)
+              </a>
+              <button className="btn" type="button" onClick={() => window.print()}>
+                Print Summary
+              </button>
+              <button className="btn reject" type="button" disabled={saving} onClick={handleDelete}>
+                Delete Incident
+              </button>
             </div>
 
             {integrity && (
@@ -165,6 +283,7 @@ export default function IncidentDetailModal({ incidentId, reviewer, onClose, onS
                   <tr>
                     <th>Status</th>
                     <th>Updated By</th>
+                    <th>Notes</th>
                     <th>Timestamp</th>
                     <th>Ledger Tx</th>
                   </tr>
@@ -174,7 +293,8 @@ export default function IncidentDetailModal({ incidentId, reviewer, onClose, onS
                     <tr key={h.history_id}>
                       <td><span className={`badge ${h.status}`}>{h.status}</span></td>
                       <td>{h.updated_by}</td>
-                      <td className="card-sub">{new Date(h.updated_at).toLocaleString()}</td>
+                      <td className="card-sub">{h.notes || '—'}</td>
+                      <td className="card-sub">{formatDateTime(h.updated_at, timeZone)}</td>
                       <td className="mono">{h.ledger_tx_id || '—'}</td>
                     </tr>
                   ))}
