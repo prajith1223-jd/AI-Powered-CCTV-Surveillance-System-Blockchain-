@@ -414,6 +414,20 @@ class TestBackendFlow(unittest.TestCase):
         self.assertTrue(reset["ledger_reset"])
         self.assertGreater(reset["seeded"], 10)
 
+        # 9. Severity scoring, sort_by, and performance analytics
+        code, sorted_incs = self.req("GET", "/incidents", query="sort_by=confidence")
+        self.assertEqual(code, 200)
+        self.assertIn("severity", sorted_incs[0])
+        confs = [float(x["ai_confidence"]) for x in sorted_incs]
+        self.assertEqual(confs, sorted(confs, reverse=True))
+
+        code, perf = self.req("GET", "/analytics/performance")
+        self.assertEqual(code, 200)
+        self.assertIn("confidence_bands", perf)
+        self.assertIn("camera_reliability", perf)
+        self.assertIn("dispatch_metrics", perf)
+        self.assertGreater(len(perf["camera_reliability"]), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -18,12 +18,13 @@ async function request(path, options = {}) {
   return res.json();
 }
 
-function buildIncidentQuery({ status, camera_id, incident_type, search } = {}) {
+function buildIncidentQuery({ status, camera_id, incident_type, search, sort_by } = {}) {
   const params = new URLSearchParams();
   if (status && status !== 'ALL') params.set('status', status);
   if (camera_id && camera_id !== 'ALL') params.set('camera_id', camera_id);
   if (incident_type && incident_type !== 'ALL') params.set('incident_type', incident_type);
   if (search && search.trim()) params.set('search', search.trim());
+  if (sort_by && sort_by !== 'newest') params.set('sort_by', sort_by);
   const qs = params.toString();
   return qs ? `?${qs}` : '';
 }
@@ -107,8 +108,14 @@ export const api = {
   videoUrl: (id) => `${API_BASE}/incidents/${id}/video`,
   hotspots: () => request('/analytics/hotspots'),
   summary: () => request('/analytics/summary'),
+  performance: () => request('/analytics/performance'),
   ledger: () => request('/ledger'),
   auditLedger: () => request('/ledger/audit'),
+  publicSources: () => request('/public-sources'),
+  sampleVideoUrl: (pathOrUrl) =>
+    pathOrUrl?.startsWith('http') ? pathOrUrl : `${API_BASE}${pathOrUrl || ''}`,
+  queuePublicSource: (sourceId) =>
+    request(`/public-sources/${encodeURIComponent(sourceId)}/create-incident`, { method: 'POST' }),
   seedDemo: () => request('/demo/seed', { method: 'POST' }),
   resetDemo: (reseed = true) =>
     request('/admin/reset-demo', { method: 'POST', body: JSON.stringify({ reseed }) }),

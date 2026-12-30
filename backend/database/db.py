@@ -19,6 +19,21 @@ def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def compute_severity(incident_type: str, ai_confidence: float) -> str:
+    itype = (incident_type or "").lower()
+    conf = float(ai_confidence or 0.0)
+    if itype in {"fight", "snatching", "intrusion"} and conf >= 0.85:
+        return "CRITICAL"
+    if itype in {"fight", "snatching", "intrusion", "fall"} and conf >= 0.72:
+        return "HIGH"
+    if conf >= 0.6:
+        return "MEDIUM"
+    return "LOW"
+
+
+SEVERITY_ORDER = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1}
+
+
 class IncidentRepository:
     """Unified CRUD and analytics repository for incidents, history, and cameras."""
 
@@ -604,6 +619,7 @@ class IncidentRepository:
         camera_id: str | None = None,
         incident_type: str | None = None,
         search: str | None = None,
+        sort_by: str = "newest",
         limit: int = 200,
     ) -> list[dict[str, Any]]:
         ph = self._ph()
@@ -629,7 +645,7 @@ class IncidentRepository:
 
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         params.append(min(max(limit, 1), 1000))
-        return self._fetchall(
+        rows = self._fetchall(
             f"""
             SELECT
                 i.incident_id, i.camera_id, i.timestamp, i.incident_type,
@@ -644,6 +660,20 @@ class IncidentRepository:
             """,
             tuple(params),
         )
+        for r in rows:
+            r["severity"] = compute_severity(r.get("incident_type", ""), r.get("ai_confidence", 0.0))
+
+        mode = (sort_by or "newest").lower()
+        if mode == "confidence":
+            rows.sort(key=lambda r: float(r.get("ai_confidence", 0.0)), reverse=True)
+        elif mode == "severity":
+            rows.sort(
+                key=lambda r: (SEVERITY_ORDER.get(r["severity"], 0), float(r.get("ai_confidence", 0.0))),
+                reverse=True,
+            )
+        elif mode == "oldest":
+            rows.sort(key=lambda r: (str(r.get("timestamp", "")), int(r.get("incident_id", 0))))
+        return rows
 
     def get_incident(self, incident_id: int) -> dict[str, Any] | None:
         ph = self._ph()
@@ -662,6 +692,7 @@ class IncidentRepository:
         )
         if not row:
             return None
+        row["severity"] = compute_severity(row.get("incident_type", ""), row.get("ai_confidence", 0.0))
         row["history"] = self._fetchall(
             f"""
             SELECT history_id, incident_id, status, notes, updated_at, updated_by, ledger_tx_id
@@ -749,4 +780,162 @@ class IncidentRepository:
                 {"camera_id": r["camera_id"], "area": r["area"], "count": int(r["count"])} for r in camera_rows
             ],
             "hourly_trend": [{"hour": f"{h:02d}:00", "count": hourly_counts[h]} for h in range(24)],
+        }
+
+    def get_performance_metrics(self) -> dict[str, Any]:
+        """Compute AI confidence distribution, per-camera precision proxy, and dispatch SLA metrics."""
+        incidents = self.list_incidents(limit=1000)
+        alerts = self.list_police_alerts(limit=500)
+
+        conf_bands = {"high_80_plus": 0, "medium_65_79": 0, "low_under_65": 0}
+        severity_counts = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0}
+        per_cam: dict[str, dict[str, Any]] = {}
+
+        for inc in incidents:
+            conf = float(inc.get("ai_confidence", 0.0))
+            if conf >= 0.80:
+                conf_bands["high_80_plus"] += 1
+            elif conf >= 0.65:
+                conf_bands["medium_65_79"] += 1
+            else:
+                conf_bands["low_under_65"] += 1
+
+            sev = inc.get("severity", "LOW")
+            severity_counts[sev] = severity_counts.get(sev, 0) + 1
+
+            cid = inc["camera_id"]
+            entry = per_cam.setdefault(
+                cid,
+                {
+                    "camera_id": cid,
+                    "area": inc.get("camera_area", ""),
+                    "total": 0,
+                    "verified": 0,
+                    "false_alarm": 0,
+                    "pending": 0,
+                    "conf_sum": 0.0,
+                },
+            )
+            entry["total"] += 1
+            entry["conf_sum"] += conf
+            st = inc.get("status", "PENDING")
+            if st in ("VERIFIED", "UNDER_INVESTIGATION"):
+                entry["verified"] += 1
+            elif st == "FALSE_ALARM":
+                entry["false_alarm"] += 1
+            else:
+                entry["pending"] += 1
+
+        camera_reliability = []
+        for entry in per_cam.values():
+            reviewed = entry["verified"] + entry["false_alarm"]
+            precision_pct = round((entry["verified"] / reviewed) * 100, 1) if reviewed > 0 else None
+            avg_conf_pct = round((entry["conf_sum"] / entry["total"]) * 100, 1) if entry["total"] > 0 else 0.0
+            camera_reliability.append(
+                {
+                    "camera_id": entry["camera_id"],
+                    "area": entry["area"],
+                    "total": entry["total"],
+                    "verified": entry["verified"],
+                    "false_alarm": entry["false_alarm"],
+                    "pending": entry["pending"],
+                    "avg_confidence_pct": avg_conf_pct,
+                    "precision_pct": precision_pct,
+                }
+            )
+        camera_reliability.sort(key=lambda r: (r["total"], r["verified"]), reverse=True)
+
+        ack_durations: list[float] = []
+        open_alerts = 0
+        acked_alerts = 0
+        for al in alerts:
+            if al.get("status") == "ACKNOWLEDGED":
+                acked_alerts += 1
+                try:
+                    c_dt = datetime.fromisoformat(str(al["created_at"]).replace("Z", "+00:00"))
+                    a_dt = datetime.fromisoformat(str(al["acknowledged_at"]).replace("Z", "+00:00"))
+                    ack_durations.append(max(0.0, (a_dt - c_dt).total_seconds()))
+                except Exception:
+                    pass
+            else:
+                open_alerts += 1
+
+        avg_ack_sec = round(sum(ack_durations) / len(ack_durations), 1) if ack_durations else None
+
+        # High-risk Area ranking & risk-weighted events (verified / under investigation)
+        area_map: dict[str, dict[str, Any]] = {}
+        verified_events: list[dict[str, Any]] = []
+        for inc in incidents:
+            if inc.get("status") not in ("VERIFIED", "UNDER_INVESTIGATION"):
+                continue
+            sev_name = inc.get("severity", "LOW")
+            weight = SEVERITY_ORDER.get(sev_name, 1)
+            area = inc.get("camera_area", "Unknown")
+            a = area_map.setdefault(
+                area,
+                {
+                    "area": area,
+                    "incident_count": 0,
+                    "raw_score": 0,
+                    "critical_count": 0,
+                    "high_count": 0,
+                    "types": {},
+                },
+            )
+            a["incident_count"] += 1
+            a["raw_score"] += weight
+            if sev_name == "CRITICAL":
+                a["critical_count"] += 1
+            elif sev_name == "HIGH":
+                a["high_count"] += 1
+            itype = inc.get("incident_type", "unknown")
+            a["types"][itype] = a["types"].get(itype, 0) + 1
+            verified_events.append(
+                {
+                    "area": area,
+                    "timestamp": inc.get("timestamp"),
+                    "severity": sev_name,
+                    "weight": weight,
+                }
+            )
+
+        max_raw = max((a["raw_score"] for a in area_map.values()), default=1) or 1
+        area_risk_ranking = []
+        for a in area_map.values():
+            norm_score = round((a["raw_score"] / max_raw) * 100)
+            if norm_score >= 75:
+                level = "CRITICAL"
+            elif norm_score >= 50:
+                level = "HIGH"
+            elif norm_score >= 25:
+                level = "MODERATE"
+            else:
+                level = "LOW"
+            top_type = max(a["types"].items(), key=lambda kv: kv[1])[0] if a["types"] else "—"
+            area_risk_ranking.append(
+                {
+                    "area": a["area"],
+                    "incident_count": a["incident_count"],
+                    "raw_score": a["raw_score"],
+                    "risk_score": norm_score,
+                    "risk_level": level,
+                    "critical_count": a["critical_count"],
+                    "high_count": a["high_count"],
+                    "top_type": top_type,
+                }
+            )
+        area_risk_ranking.sort(key=lambda x: (x["risk_score"], x["incident_count"]), reverse=True)
+
+        return {
+            "confidence_bands": conf_bands,
+            "severity_counts": severity_counts,
+            "camera_reliability": camera_reliability,
+            "area_risk_ranking": area_risk_ranking,
+            "verified_events": verified_events,
+            "dispatch_metrics": {
+                "total_alerts": len(alerts),
+                "open_alerts": open_alerts,
+                "acknowledged_alerts": acked_alerts,
+                "avg_ack_seconds": avg_ack_sec,
+            },
         }

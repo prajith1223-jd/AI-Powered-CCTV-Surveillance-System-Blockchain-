@@ -71,6 +71,7 @@ const TRANSLATIONS = {
     nav: {
       overview: 'Command Center',
       alerts: 'Live Alert Triage',
+      livefeeds: 'Live Feeds (TN)',
       map: 'Hotspot Map & GIS',
       analytics: 'Analytics & Reports',
       ledger: 'Blockchain Ledger',
@@ -121,6 +122,7 @@ const TRANSLATIONS = {
     nav: {
       overview: 'कमांड सेंटर',
       alerts: 'लाइव अलर्ट समीक्षा',
+      livefeeds: 'लाइव फ़ीड (TN)',
       map: 'हॉटस्पॉट मानचित्र',
       analytics: 'विश्लेषण और रिपोर्ट',
       ledger: 'ब्लॉकचेन लेज़र',
@@ -171,6 +173,7 @@ const TRANSLATIONS = {
     nav: {
       overview: 'ಕಮಾಂಡ್ ಸೆಂಟರ್',
       alerts: 'ಲೈವ್ ಅಲರ್ಟ್ ಪರಿಶೀಲನೆ',
+      livefeeds: 'ಲೈವ್ ಫೀಡ್‌ಗಳು (TN)',
       map: 'ಹಾಟ್‌ಸ್ಪಾಟ್ ನಕ್ಷೆ',
       analytics: 'ವಿಶ್ಲೇಷಣೆ ಮತ್ತು ವರದಿ',
       ledger: 'ಬ್ಲಾಕ್‌ಚೈನ್ ಲೆಡ್ಜರ್',
@@ -221,6 +224,7 @@ const TRANSLATIONS = {
     nav: {
       overview: 'கட்டளை மையம்',
       alerts: 'நேரடி எச்சரிக்கைகள்',
+      livefeeds: 'நேரடி கேமரா (TN)',
       map: 'ஹாட்ஸ்பாட் வரைபடம்',
       analytics: 'பகுப்பாய்வு & அறிக்கை',
       ledger: 'பிளாக்செயின் லெட்ஜர்',
@@ -271,6 +275,7 @@ const TRANSLATIONS = {
     nav: {
       overview: 'Centro de Control',
       alerts: 'Alertas en Vivo',
+      livefeeds: 'Cámaras Públicas (TN)',
       map: 'Mapa de Calor GIS',
       analytics: 'Analítica e Informes',
       ledger: 'Libro Blockchain',

@@ -21,6 +21,9 @@ data/raw_videos/*.avi
 data/incident_clips/*.mp4
 data/incident_clips/*.avi
 data/incident_clips/demo_*.txt
+data/incident_clips/sim_*.txt
+data/incident_clips/verify_*.mp4
+data/incident_clips/upload_*
 data/*.db
 data/*.db-journal
 data/local_ledger.json

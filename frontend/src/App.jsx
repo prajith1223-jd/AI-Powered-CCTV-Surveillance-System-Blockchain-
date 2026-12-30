@@ -1,14 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
 import {
-  LANGUAGES,
-  THEMES,
-  TIMEZONES,
   formatClock,
   getTimeZoneShort,
   getTranslations,
 } from './preferences.js';
 import { NavIcon } from './components/NavIcons.jsx';
+import BrandLogo from './components/BrandLogo.jsx';
 import IncidentTable from './components/IncidentTable.jsx';
 import IncidentDetailModal from './components/IncidentDetailModal.jsx';
 import LedgerView from './components/LedgerView.jsx';
@@ -16,6 +14,7 @@ import CamerasView from './components/CamerasView.jsx';
 import CommandPalette from './components/CommandPalette.jsx';
 import AlertToast from './components/AlertToast.jsx';
 import CommandCenterPage from './pages/CommandCenterPage.jsx';
+import LiveFeedsPage from './pages/LiveFeedsPage.jsx';
 import MapPage from './pages/MapPage.jsx';
 import AnalyticsPage from './pages/AnalyticsPage.jsx';
 import SimulatorPage from './pages/SimulatorPage.jsx';
@@ -27,6 +26,7 @@ const NAV_GROUPS = [
     items: [
       { id: 'overview', icon: 'dashboard', hash: '#/' },
       { id: 'alerts', icon: 'alerts', hash: '#/alerts' },
+      { id: 'livefeeds', icon: 'livefeeds', hash: '#/live-feeds' },
       { id: 'map', icon: 'map', hash: '#/map' },
     ],
   },
@@ -35,12 +35,12 @@ const NAV_GROUPS = [
     items: [
       { id: 'analytics', icon: 'analytics', hash: '#/analytics' },
       { id: 'ledger', icon: 'ledger', hash: '#/ledger' },
+      { id: 'cameras', icon: 'cameras', hash: '#/cameras' },
     ],
   },
   {
     key: 'admin',
     items: [
-      { id: 'cameras', icon: 'cameras', hash: '#/cameras' },
       { id: 'simulator', icon: 'simulator', hash: '#/simulator' },
       { id: 'settings', icon: 'settings', hash: '#/settings' },
     ],
@@ -53,6 +53,7 @@ const VALID_IDS = new Set(ALL_NAV.map((i) => i.id));
 function parseRouteFromHash() {
   const raw = window.location.hash.replace(/^#\/?/, '').split('?')[0].trim().toLowerCase();
   if (!raw) return 'overview';
+  if (raw === 'live-feeds') return 'livefeeds';
   return VALID_IDS.has(raw) ? raw : 'overview';
 }
 
@@ -112,14 +113,22 @@ export default function App() {
   const [alerts, setAlerts] = useState([]);
   const [hotspots, setHotspots] = useState([]);
   const [summary, setSummary] = useState(null);
+  const [performance, setPerformance] = useState(null);
   const [ledger, setLedger] = useState(null);
   const [filter, setFilter] = useState('ALL');
   const [cameraFilter, setCameraFilter] = useState('ALL');
   const [typeFilter, setTypeFilter] = useState('ALL');
   const [search, setSearch] = useState('');
+  const [sortBy, setSortBy] = useState('newest');
   const [reviewer, setReviewer] = useState(() => readStored('sentinelchain_reviewer', 'Officer_Rao'));
   const [selectedId, setSelectedId] = useState(null);
+  const [reviewAutoPlay, setReviewAutoPlay] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+
+  const openIncidentModal = useCallback((id, autoPlay = false) => {
+    setReviewAutoPlay(Boolean(autoPlay));
+    setSelectedId(id);
+  }, []);
   const [soundEnabled, setSoundEnabled] = useState(false);
   const [sseStatus, setSseStatus] = useState('connecting');
   const [liveEvents, setLiveEvents] = useState([]);
@@ -134,28 +143,16 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
-    try {
-      localStorage.setItem('sentinelchain_theme', theme);
-    } catch {
-      // ignore storage errors
-    }
+    try { localStorage.setItem('sentinelchain_theme', theme); } catch {}
   }, [theme]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem('sentinelchain_lang', language);
-    } catch {
-      // ignore storage errors
-    }
+    try { localStorage.setItem('sentinelchain_lang', language); } catch {}
   }, [language]);
 
   useEffect(() => {
     tzRef.current = timeZone;
-    try {
-      localStorage.setItem('sentinelchain_tz', timeZone);
-    } catch {
-      // ignore storage errors
-    }
+    try { localStorage.setItem('sentinelchain_tz', timeZone); } catch {}
   }, [timeZone]);
 
   useEffect(() => {
@@ -163,16 +160,10 @@ export default function App() {
     return () => window.clearInterval(clock);
   }, []);
 
-  useEffect(() => {
-    soundRef.current = soundEnabled;
-  }, [soundEnabled]);
+  useEffect(() => { soundRef.current = soundEnabled; }, [soundEnabled]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem('sentinelchain_reviewer', reviewer);
-    } catch {
-      // ignore storage errors
-    }
+    try { localStorage.setItem('sentinelchain_reviewer', reviewer); } catch {}
   }, [reviewer]);
 
   useEffect(() => {
@@ -205,7 +196,7 @@ export default function App() {
     setToast({ message, type });
     window.setTimeout(() => {
       setToast((prev) => (prev?.message === message ? null : prev));
-    }, 5000);
+    }, 4500);
   }, []);
 
   const pushLiveEvent = useCallback((label) => {
@@ -216,7 +207,7 @@ export default function App() {
   const refreshAll = useCallback(async () => {
     try {
       setApiError('');
-      const [h, cams, filteredIncs, recentAll, als, hs, sum, led] = await Promise.all([
+      const [h, cams, filteredIncs, recentAll, als, hs, sum, perf, led] = await Promise.all([
         api.health(),
         api.cameras(),
         api.incidents({
@@ -224,11 +215,13 @@ export default function App() {
           camera_id: cameraFilter,
           incident_type: typeFilter,
           search,
+          sort_by: sortBy,
         }),
         api.incidents({}),
         api.alerts(),
         api.hotspots(),
         api.summary(),
+        api.performance(),
         api.ledger(),
       ]);
       setHealth(h);
@@ -238,11 +231,12 @@ export default function App() {
       setAlerts(als);
       setHotspots(hs);
       setSummary(sum);
+      setPerformance(perf);
       setLedger(led);
     } catch (err) {
-      setApiError(`Cannot reach FastAPI backend at ${api.baseUrl}: ${err.message}`);
+      setApiError(`Cannot reach backend at ${api.baseUrl}: ${err.message}`);
     }
-  }, [filter, cameraFilter, typeFilter, search]);
+  }, [filter, cameraFilter, typeFilter, search, sortBy]);
 
   useEffect(() => {
     refreshAll();
@@ -253,74 +247,41 @@ export default function App() {
   useEffect(() => {
     if (typeof window.EventSource === 'undefined') return undefined;
     const es = new EventSource(api.eventsUrl);
-
     es.onopen = () => setSseStatus('live');
     es.onerror = () => setSseStatus('reconnecting');
 
     es.addEventListener('incident_created', (evt) => {
       try {
-        const msg = JSON.parse(evt.data);
-        const d = msg.data || {};
+        const d = JSON.parse(evt.data)?.data || {};
         pushLiveEvent(`Alert #${d.incident_id} · ${d.incident_type} at ${d.camera_id}`);
-        showToast(
-          `[LIVE ALERT] #${d.incident_id} ${d.incident_type} at ${d.camera_id} (${d.camera_area}) — ${Math.round(Number(d.ai_confidence || 0) * 100)}% conf`,
-          'ok'
-        );
+        showToast(`New alert #${d.incident_id}: ${d.incident_type} at ${d.camera_id} (${d.camera_area})`, 'ok');
         if (soundRef.current) playAlertChime();
-      } catch {
-        // ignore parse errors
-      }
+      } catch {}
       refreshAll();
     });
 
     es.addEventListener('incident_updated', (evt) => {
       try {
-        const msg = JSON.parse(evt.data);
-        const d = msg.data || {};
-        pushLiveEvent(`#${d.incident_id} → ${d.new_status} by ${d.reviewer}`);
-      } catch {
-        // ignore parse errors
-      }
+        const d = JSON.parse(evt.data)?.data || {};
+        if (d.incident_id && d.new_status) {
+          pushLiveEvent(`#${d.incident_id} → ${d.new_status} by ${d.reviewer}`);
+        }
+      } catch {}
       refreshAll();
     });
 
-    es.addEventListener('camera_updated', (evt) => {
-      try {
-        const msg = JSON.parse(evt.data);
-        const d = msg.data || {};
-        pushLiveEvent(`Camera ${d.camera_id} updated`);
-      } catch {
-        // ignore parse errors
-      }
-      refreshAll();
-    });
+    es.addEventListener('camera_updated', () => refreshAll());
+    es.addEventListener('demo_seeded', () => refreshAll());
+    es.addEventListener('alert_acknowledged', () => refreshAll());
 
-    es.addEventListener('demo_seeded', () => {
-      pushLiveEvent('Demo dataset loaded');
-      refreshAll();
-    });
-
-    es.addEventListener('alert_acknowledged', (evt) => {
-      try {
-        const msg = JSON.parse(evt.data);
-        const d = msg.data || {};
-        pushLiveEvent(`Alert #${d.alert_id} acknowledged by ${d.reviewer}`);
-      } catch {
-        // ignore parse errors
-      }
-      refreshAll();
-    });
-
-    return () => {
-      es.close();
-    };
+    return () => es.close();
   }, [refreshAll, showToast, pushLiveEvent]);
 
   const handleQuickStatus = async (incidentId, newStatus) => {
     setBusyId(incidentId);
     try {
       await api.updateStatus(incidentId, newStatus, reviewer || 'Operator_1', 'Quick review from dashboard');
-      showToast(`Incident #${incidentId} marked ${newStatus} and recorded on ledger.`, 'ok');
+      showToast(`Incident #${incidentId} marked ${newStatus}.`, 'ok');
       await refreshAll();
     } catch (err) {
       showToast(err.message, 'error');
@@ -332,7 +293,7 @@ export default function App() {
   const handleBulkStatus = async (incidentIds, newStatus) => {
     try {
       const res = await api.bulkUpdateStatus(incidentIds, newStatus, reviewer || 'Operator_1');
-      showToast(`Bulk updated ${res.updated_count} incident(s) to ${newStatus}.`, 'ok');
+      showToast(`Updated ${res.updated_count} incident(s) to ${newStatus}.`, 'ok');
       await refreshAll();
     } catch (err) {
       showToast(err.message, 'error');
@@ -342,7 +303,7 @@ export default function App() {
   const handleAcknowledgeAlert = async (alertId) => {
     try {
       await api.acknowledgeAlert(alertId, reviewer || 'Operator_1');
-      showToast(`Dispatch alert #${alertId} acknowledged.`, 'ok');
+      showToast(`Alert #${alertId} acknowledged.`, 'ok');
       await refreshAll();
     } catch (err) {
       showToast(err.message, 'error');
@@ -352,10 +313,7 @@ export default function App() {
   const handleResetDemo = async (reseed) => {
     try {
       const res = await api.resetDemo(reseed);
-      showToast(
-        reseed ? `Reset complete — seeded ${res.seeded} fresh Chennai demo incidents.` : 'All incidents and local ledger cleared.',
-        'ok'
-      );
+      showToast(reseed ? `Reset complete — seeded ${res.seeded} Chennai incidents.` : 'Database cleared.', 'ok');
       await refreshAll();
     } catch (err) {
       showToast(err.message, 'error');
@@ -366,7 +324,7 @@ export default function App() {
     setSeeding(true);
     try {
       const res = await api.seedDemo();
-      showToast(res.message || `Seeded ${res.seeded} demo incidents (simulated data).`, 'ok');
+      showToast(res.message || `Seeded ${res.seeded} demo incidents.`, 'ok');
       await refreshAll();
     } catch (err) {
       showToast(err.message, 'error');
@@ -375,13 +333,11 @@ export default function App() {
     }
   };
 
-  const counts = summary?.by_status || {
-    PENDING: 0,
-    UNDER_INVESTIGATION: 0,
-    VERIFIED: 0,
-    FALSE_ALARM: 0,
-  };
+  const counts = summary?.by_status || { PENDING: 0, UNDER_INVESTIGATION: 0, VERIFIED: 0, FALSE_ALARM: 0 };
   const currentMeta = ALL_NAV.find((n) => n.id === page) || ALL_NAV[0];
+  const systemSummary = health
+    ? `${health.db_backend.toUpperCase()} · ${health.ledger_backend.toUpperCase()}${health.ledger_simulated ? ' (SIM)' : ''} · Chain ${health.ledger_chain_valid ? 'Valid' : 'Error'} (${health.ledger_blocks} blocks)`
+    : 'Connecting…';
 
   return (
     <div className="app-shell">
@@ -392,7 +348,7 @@ export default function App() {
 
       <aside className={`sidebar ${mobileMenuOpen ? 'open' : ''}`}>
         <div className="sidebar-brand">
-          <img src="/favicon.svg" alt="" width="34" height="34" />
+          <BrandLogo size={30} />
           <div>
             <div className="sidebar-brand-title">SentinelChain</div>
             <div className="sidebar-brand-sub">{t.brandSub}</div>
@@ -400,7 +356,7 @@ export default function App() {
         </div>
 
         {NAV_GROUPS.map((group) => (
-          <div key={group.key}>
+          <div key={group.key} className="sidebar-section">
             <div className="sidebar-group-label">{t.groups[group.key]}</div>
             <nav className="sidebar-nav">
               {group.items.map((item) => (
@@ -420,54 +376,14 @@ export default function App() {
           </div>
         ))}
 
-        <div className="sidebar-prefs">
-          <div className="sidebar-group-label" style={{ padding: 0, marginBottom: 2 }}>
-            {t.sidebar.quickPrefs}
-          </div>
-          <label className="sidebar-pref-row">
-            <span>{t.sidebar.theme}</span>
-            <select className="input" value={theme} onChange={(e) => setTheme(e.target.value)}>
-              {THEMES.map((opt) => (
-                <option key={opt.id} value={opt.id}>{opt.label}</option>
-              ))}
-            </select>
-          </label>
-          <label className="sidebar-pref-row">
-            <span>{t.sidebar.language}</span>
-            <select className="input" value={language} onChange={(e) => setLanguage(e.target.value)}>
-              {LANGUAGES.map((opt) => (
-                <option key={opt.id} value={opt.id}>{opt.label}</option>
-              ))}
-            </select>
-          </label>
-          <label className="sidebar-pref-row">
-            <span>{t.sidebar.timeZone}</span>
-            <select className="input" value={timeZone} onChange={(e) => setTimeZone(e.target.value)}>
-              {TIMEZONES.map((opt) => (
-                <option key={opt.id} value={opt.id}>{opt.label}</option>
-              ))}
-            </select>
-          </label>
-        </div>
-
         <div className="sidebar-footer">
-          <div className="sidebar-operator">
-            <div className="avatar">{getInitials(reviewer)}</div>
-            <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: '0.82rem', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {reviewer || 'Operator_1'}
-              </div>
-              <div className="card-sub">{t.sidebar.reviewerRole}</div>
-            </div>
-          </div>
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            <span className={`chip ${sseStatus === 'live' ? 'ok' : 'warn'}`} style={{ fontSize: '0.68rem', padding: '3px 8px' }}>
+          <div className="avatar">{getInitials(reviewer)}</div>
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div className="sidebar-user-name">{reviewer || 'Operator_1'}</div>
+            <div className="sidebar-user-meta">
               <span className={`live-dot ${sseStatus === 'live' ? 'on' : ''}`} />
-              {sseStatus === 'live' ? 'LIVE' : 'SYNC'}
-            </span>
-            <span className="chip mono" style={{ fontSize: '0.68rem', padding: '3px 8px' }}>
-              {formatClock(now, timeZone)} {getTimeZoneShort(timeZone)}
-            </span>
+              <span>{sseStatus === 'live' ? 'Live' : 'Syncing'} · {theme}</span>
+            </div>
           </div>
         </div>
       </aside>
@@ -482,44 +398,36 @@ export default function App() {
             >
               <NavIcon name="menu" />
             </button>
-            <div>
-              <div className="breadcrumb">{t.groups[currentMeta.groupKey]} / {t.nav[currentMeta.id]}</div>
-              <h1 className="page-title">{t.nav[currentMeta.id]}</h1>
-            </div>
+            <span className="breadcrumb">{t.groups[currentMeta.groupKey]}</span>
+            <span className="header-sep">/</span>
+            <h1 className="page-title">{t.nav[currentMeta.id]}</h1>
           </div>
 
-          <div className="topbar-meta">
-            <span className="chip mono">{formatClock(now, timeZone)} {getTimeZoneShort(timeZone)}</span>
-            {health && (
-              <>
-                <span className="chip ok">DB: {health.db_backend.toUpperCase()}</span>
-                <span className={`chip ${health.ledger_simulated ? 'warn' : 'ok'}`}>
-                  Ledger: {health.ledger_backend.toUpperCase()}{health.ledger_simulated ? ' (SIM)' : ''}
-                </span>
-                <span className={`chip ${health.ledger_chain_valid ? 'ok' : 'danger'}`}>
-                  {health.ledger_chain_valid ? 'Chain Valid' : 'Chain Error'} ({health.ledger_blocks})
-                </span>
-              </>
-            )}
-            <button className="btn" onClick={() => setPaletteOpen(true)}>
-              Search · Ctrl+K
+          <div className="header-right">
+            <button type="button" className="search-trigger" onClick={() => setPaletteOpen(true)}>
+              <span>Search…</span>
+              <span className="kbd hide-mobile">Ctrl K</span>
             </button>
-            <button className="btn" onClick={() => setSoundEnabled((s) => !s)}>
-              {soundEnabled ? t.actions.soundOn : t.actions.soundOff}
+
+            <span className="status-pill hide-mobile" title={systemSummary}>
+              <span className={`live-dot ${health?.ledger_chain_valid ? 'on' : ''}`} />
+              {health ? `${health.db_backend.toUpperCase()} · ${health.ledger_backend.toUpperCase()}` : 'Offline'}
+            </span>
+
+            <span className="status-pill hide-mobile">
+              {formatClock(now, timeZone)} {getTimeZoneShort(timeZone)}
+            </span>
+
+            <button className="btn" onClick={refreshAll}>
+              {t.actions.refresh}
             </button>
-            <button className="btn" onClick={refreshAll}>{t.actions.refresh}</button>
-            {(summary?.total_incidents || 0) === 0 && !apiError && (
-              <button className="btn verify" disabled={seeding} onClick={handleSeedDemo}>
-                {seeding ? 'Seeding…' : t.actions.seedDemo}
-              </button>
-            )}
           </div>
         </header>
 
         <main className="page-content">
           {apiError && (
-            <div className="hash-box hash-status-bad" style={{ marginTop: 0, marginBottom: 16 }}>
-              {apiError} — Start the backend with <code>python -m uvicorn backend.app:app --reload --port 8000</code>.
+            <div className="hash-box hash-status-bad" style={{ marginTop: 0, marginBottom: 18 }}>
+              {apiError} — Start backend with <code>python -m uvicorn backend.app:app --reload --port 8000</code>.
             </div>
           )}
 
@@ -536,7 +444,7 @@ export default function App() {
               busyId={busyId}
               onQuickStatus={handleQuickStatus}
               onAcknowledgeAlert={handleAcknowledgeAlert}
-              onSelectIncident={setSelectedId}
+              onSelectIncident={openIncidentModal}
               onNavigate={navigate}
             />
           )}
@@ -544,7 +452,7 @@ export default function App() {
           {page === 'alerts' && (
             <div>
               <p className="page-lead">
-                Review AI-flagged incidents, run bulk triage, search across cameras or SHA-256 hashes, and export CSV reports.
+                Review AI-flagged incidents, sort by severity or confidence, apply bulk triage, and export reports.
               </p>
               <IncidentTable
                 incidents={incidents}
@@ -557,25 +465,39 @@ export default function App() {
                 onTypeFilterChange={setTypeFilter}
                 search={search}
                 onSearchChange={setSearch}
+                sortBy={sortBy}
+                onSortByChange={setSortBy}
                 reviewer={reviewer}
                 onReviewerChange={setReviewer}
                 timeZone={timeZone}
                 busyId={busyId}
                 onQuickStatus={handleQuickStatus}
                 onBulkStatus={handleBulkStatus}
-                onSelectIncident={setSelectedId}
+                onSelectIncident={openIncidentModal}
               />
             </div>
           )}
 
+          {page === 'livefeeds' && (
+            <LiveFeedsPage
+              onQueuedIncident={(incId) => {
+                refreshAll();
+                openIncidentModal(incId, true);
+              }}
+              onToast={showToast}
+            />
+          )}
+
           {page === 'map' && <MapPage hotspots={hotspots} cameras={cameras} />}
 
-          {page === 'analytics' && <AnalyticsPage summary={summary} />}
+          {page === 'analytics' && (
+            <AnalyticsPage summary={summary} performance={performance} timeZone={timeZone} />
+          )}
 
           {page === 'ledger' && (
             <div>
               <p className="page-lead">
-                Immutable chain-of-custody records, append-only transaction blocks, and system-wide SHA-256 tamper verification.
+                Inspect tamper-evident world state, append-only block hashes, and run a full evidence integrity scan.
               </p>
               <LedgerView ledger={ledger} timeZone={timeZone} />
             </div>
@@ -584,7 +506,7 @@ export default function App() {
           {page === 'cameras' && (
             <div>
               <p className="page-lead">
-                Manage connected CCTV endpoints, stream availability, and geospatial coordinates used by the hotspot map.
+                Manage Chennai CCTV endpoints, coordinates, and online status.
               </p>
               <CamerasView
                 cameras={cameras}
@@ -636,7 +558,7 @@ export default function App() {
         cameras={cameras}
         incidents={allIncidents}
         onNavigate={navigate}
-        onSelectIncident={setSelectedId}
+        onSelectIncident={(id) => openIncidentModal(id, true)}
         onThemeChange={setTheme}
       />
 
@@ -646,13 +568,17 @@ export default function App() {
           cameras={cameras}
           reviewer={reviewer}
           timeZone={timeZone}
-          onClose={() => setSelectedId(null)}
+          autoPlayReview={reviewAutoPlay}
+          onClose={() => {
+            setSelectedId(null);
+            setReviewAutoPlay(false);
+          }}
           onStatusUpdated={(newStatus) => {
             showToast(`Incident #${selectedId} updated to ${newStatus}.`, 'ok');
             refreshAll();
           }}
           onDeleted={(deletedId) => {
-            showToast(`Incident #${deletedId} deleted from database (ledger remains immutable).`, 'ok');
+            showToast(`Incident #${deletedId} deleted (ledger stays immutable).`, 'ok');
             refreshAll();
           }}
         />

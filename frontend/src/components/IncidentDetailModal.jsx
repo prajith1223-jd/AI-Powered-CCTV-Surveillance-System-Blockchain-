@@ -1,14 +1,32 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { formatDateTime } from '../preferences.js';
+import BrandLogo from './BrandLogo.jsx';
 
 const TYPES = ['fight', 'snatching', 'fall', 'crowd_disturbance', 'intrusion'];
+
+function parseCueSeconds(incident) {
+  if (!incident) return 4;
+  const match = String(incident.description || '').match(/\[at\s+(\d{1,2}):(\d{2})\]/i);
+  if (match) {
+    return Math.max(0, Number(match[1]) * 60 + Number(match[2]));
+  }
+  return 3 + (Number(incident.incident_id || 1) % 6);
+}
+
+function formatCue(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  const mm = String(Math.floor(s / 60)).padStart(2, '0');
+  const ss = String(s % 60).padStart(2, '0');
+  return `${mm}:${ss}`;
+}
 
 export default function IncidentDetailModal({
   incidentId,
   cameras = [],
   reviewer,
   timeZone,
+  autoPlayReview = false,
   onClose,
   onStatusUpdated,
   onDeleted,
@@ -21,7 +39,12 @@ export default function IncidentDetailModal({
   const [loading, setLoading] = useState(true);
   const [checking, setChecking] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [error, setError] = useState('');
+  const [videoDuration, setVideoDuration] = useState(0);
+  const videoRef = useRef(null);
+  const videoSectionRef = useRef(null);
+  const jumpedRef = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -29,6 +52,7 @@ export default function IncidentDetailModal({
     setError('');
     setIntegrity(null);
     setEditing(false);
+    jumpedRef.current = false;
     api
       .incident(incidentId)
       .then((data) => {
@@ -50,6 +74,49 @@ export default function IncidentDetailModal({
       active = false;
     };
   }, [incidentId]);
+
+  const rawCueSec = useMemo(() => parseCueSeconds(incident), [incident]);
+  const cueSec = videoDuration > 0 ? Math.min(rawCueSec, Math.max(0, videoDuration - 1)) : rawCueSec;
+
+  const jumpToIncident = (autoPlay = true) => {
+    const vid = videoRef.current;
+    if (!vid) return;
+    try {
+      vid.currentTime = cueSec;
+      if (autoPlay) {
+        vid.muted = true;
+        vid.play().catch(() => {});
+      }
+    } catch {
+      // ignore seek errors before metadata loads
+    }
+  };
+
+  useEffect(() => {
+    if (!autoPlayReview || loading || !incident) return;
+    const t = window.setTimeout(() => {
+      videoSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 80);
+    return () => window.clearTimeout(t);
+  }, [autoPlayReview, loading, incident]);
+
+  const handleVideoLoadedMetadata = () => {
+    const vid = videoRef.current;
+    if (!vid) return;
+    const dur = Number.isFinite(vid.duration) ? vid.duration : 0;
+    setVideoDuration(dur);
+    if (autoPlayReview && !jumpedRef.current) {
+      jumpedRef.current = true;
+      const target = dur > 0 ? Math.min(rawCueSec, Math.max(0, dur - 1)) : rawCueSec;
+      try {
+        vid.currentTime = target;
+        vid.muted = true;
+        vid.play().catch(() => {});
+      } catch {
+        // ignore seek errors
+      }
+    }
+  };
 
   const handleVerifyHash = async () => {
     setChecking(true);
@@ -97,6 +164,28 @@ export default function IncidentDetailModal({
     }
   };
 
+  const handleCopyProof = async () => {
+    if (!incident) return;
+    const text = [
+      `SentinelChain Evidence Proof`,
+      `Incident ID: #${incident.incident_id}`,
+      `Camera: ${incident.camera_id} (${incident.camera_area})`,
+      `Type: ${incident.incident_type} | Severity: ${incident.severity || 'MEDIUM'} | AI Conf: ${Math.round(Number(incident.ai_confidence) * 100)}%`,
+      `Flagged Moment: ${formatCue(cueSec)}`,
+      `Status: ${incident.status}`,
+      `SHA-256: ${incident.video_hash}`,
+      `Ledger: ${incident.ledger_backend} | Tx: ${incident.ledger_tx_id || '—'}`,
+      integrity ? `Integrity Verified: ${integrity.verified ? 'YES' : 'NO'}` : `Integrity Verified: Not checked yet`,
+    ].join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setError('Could not copy proof to clipboard.');
+    }
+  };
+
   const handleDelete = async () => {
     const ok = window.confirm(
       `Delete incident #${incidentId} from the database?\n\nNote: Blockchain / hash-chained ledger blocks remain immutable for audit integrity.`
@@ -122,38 +211,44 @@ export default function IncidentDetailModal({
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
         <div className="card-header">
-          <div>
-            <h2>Incident #{incidentId} Evidence &amp; Audit</h2>
-            {incident && (
-              <div className="card-sub">
-                {incident.camera_id} · {incident.camera_name} ({incident.camera_area})
-              </div>
-            )}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <BrandLogo size={26} />
+            <div>
+              <h2>
+                {autoPlayReview ? `Verify Incident #${incidentId}` : `Incident #${incidentId} Evidence & Audit`}
+              </h2>
+              {incident && (
+                <div className="card-sub">
+                  {incident.camera_id} · {incident.camera_name} ({incident.camera_area})
+                </div>
+              )}
+            </div>
           </div>
           <div className="actions-cell">
             {incident && (
-              <button className="btn" onClick={() => setEditing((v) => !v)}>
+              <button className="btn sm" onClick={() => setEditing((v) => !v)}>
                 {editing ? 'Cancel Edit' : 'Edit'}
               </button>
             )}
-            <button className="btn" onClick={onClose}>Close</button>
+            <button className="btn sm" onClick={onClose}>Close</button>
           </div>
         </div>
 
-        {loading && <div className="empty-state">Loading incident details…</div>}
+        {loading && <div className="empty-state">Loading incident video &amp; audit trail…</div>}
         {error && <div className="hash-box hash-status-bad">{error}</div>}
 
         {incident && !loading && (
           <>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
               <span className={`badge ${incident.status}`}>{incident.status.replaceAll('_', ' ')}</span>
-              <span className="chip">{incident.incident_type}</span>
-              <span className="chip">AI conf: {Math.round(Number(incident.ai_confidence) * 100)}%</span>
+              <span className="chip">{incident.incident_type.replaceAll('_', ' ')}</span>
+              <span className="chip">{incident.severity || 'MEDIUM'}</span>
+              <span className="chip">AI {Math.round(Number(incident.ai_confidence) * 100)}%</span>
               <span className="chip">Ledger: {incident.ledger_backend}</span>
             </div>
 
             {editing ? (
-              <form onSubmit={handleSaveEdit} className="hash-box" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <form onSubmit={handleSaveEdit} className="hash-box" style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 12 }}>
                 <label className="form-field">
                   <span>Camera</span>
                   <select
@@ -194,47 +289,104 @@ export default function IncidentDetailModal({
               </form>
             ) : (
               incident.description && (
-                <p style={{ fontSize: '0.86rem', color: 'var(--text)', marginTop: 4 }}>{incident.description}</p>
+                <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', margin: '0 0 12px' }}>
+                  {incident.description}
+                </p>
               )
             )}
 
-            {isVideo ? (
-              <video
-                src={api.videoUrl(incident.incident_id)}
-                controls
-                style={{ width: '100%', borderRadius: 10, border: '1px solid var(--border-strong)', marginTop: 8 }}
-              />
-            ) : (
-              <div className="hash-box">
-                Evidence file: <strong>{incident.video_path}</strong>
-                <div className="card-sub" style={{ marginTop: 4 }}>
-                  Non-video placeholder/demo clip. Upload an MP4/WebM clip in <strong>Simulator &amp; Detector</strong> or run <code>backend/detectors/detect.py</code> for video playback.
+            <div ref={videoSectionRef}>
+              {isVideo ? (
+                <div className="video-review-frame">
+                  <video
+                    ref={videoRef}
+                    src={api.videoUrl(incident.incident_id)}
+                    controls
+                    muted={autoPlayReview}
+                    playsInline
+                    onLoadedMetadata={handleVideoLoadedMetadata}
+                    style={{ width: '100%', maxHeight: 390, display: 'block', background: '#000' }}
+                  />
+                  <div className="video-review-bar">
+                    <div className="mono" style={{ fontSize: '0.73rem' }}>
+                      ● Flagged moment: <strong>{formatCue(cueSec)}</strong> · {incident.camera_id} ({incident.incident_type.replaceAll('_', ' ')})
+                    </div>
+                    <div className="actions-cell">
+                      <button type="button" className="btn sm" onClick={() => jumpToIncident(true)}>
+                        Jump to {formatCue(cueSec)}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn sm"
+                        onClick={() => {
+                          if (!videoRef.current) return;
+                          videoRef.current.currentTime = 0;
+                          videoRef.current.play().catch(() => {});
+                        }}
+                      >
+                        Replay Start
+                      </button>
+                    </div>
+                  </div>
                 </div>
-              </div>
-            )}
+              ) : (
+                <div className="hash-box">
+                  Evidence file: <strong>{incident.video_path}</strong>
+                  <div className="card-sub" style={{ marginTop: 4 }}>
+                    Non-video placeholder clip. Upload an MP4/WebM clip in <strong>Simulator &amp; Detector</strong> or run <code>backend/detectors/detect.py</code>.
+                  </div>
+                </div>
+              )}
+            </div>
 
-            <div className="hash-box">
+            <div style={{ marginTop: 14, padding: 14, borderRadius: 9, border: '1px solid var(--border-strong)', background: 'var(--surface-subtle)' }}>
+              <div style={{ fontSize: '0.82rem', fontWeight: 600, marginBottom: 8 }}>
+                Human Verification Decision (reviewer: {reviewer || 'Operator_1'})
+              </div>
+              <input
+                className="input"
+                style={{ width: '100%', marginBottom: 10 }}
+                placeholder="Optional review notes (e.g. confirmed altercation at 00:08)…"
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+              />
+              <div className="actions-cell">
+                <button className="btn primary" disabled={saving} onClick={() => handleUpdate('VERIFIED')}>
+                  Confirm VERIFIED
+                </button>
+                <button className="btn" disabled={saving} onClick={() => handleUpdate('UNDER_INVESTIGATION')}>
+                  Under Investigation
+                </button>
+                <button className="btn reject" disabled={saving} onClick={() => handleUpdate('FALSE_ALARM')}>
+                  Mark False Alarm
+                </button>
+              </div>
+            </div>
+
+            <div className="hash-box" style={{ marginTop: 14 }}>
               <div><strong>Stored DB SHA-256:</strong> {incident.video_hash}</div>
               <div style={{ marginTop: 4 }}><strong>Ledger Tx ID:</strong> {incident.ledger_tx_id || '—'}</div>
             </div>
 
             <div style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap', alignItems: 'center' }}>
-              <button className="btn primary" disabled={checking} onClick={handleVerifyHash}>
+              <button className="btn sm" disabled={checking} onClick={handleVerifyHash}>
                 {checking ? 'Checking…' : 'Verify SHA-256 Integrity'}
               </button>
               <a
-                className="btn"
+                className="btn sm"
                 href={api.reportUrl(incident.incident_id)}
                 download={`incident_${incident.incident_id}_evidence_report.json`}
-                style={{ textDecoration: 'none' }}
               >
-                Download Forensic Report (JSON)
+                Download JSON Report
               </a>
-              <button className="btn" type="button" onClick={() => window.print()}>
-                Print Summary
+              <button className="btn sm" type="button" onClick={handleCopyProof}>
+                {copied ? 'Proof Copied' : 'Copy Proof'}
               </button>
-              <button className="btn reject" type="button" disabled={saving} onClick={handleDelete}>
-                Delete Incident
+              <button className="btn sm" type="button" onClick={() => window.print()}>
+                Print
+              </button>
+              <button className="btn sm reject" type="button" disabled={saving} onClick={handleDelete}>
+                Delete
               </button>
             </div>
 
@@ -242,8 +394,8 @@ export default function IncidentDetailModal({
               <div className={`hash-box ${integrity.verified ? 'hash-status-ok' : 'hash-status-bad'}`}>
                 <div style={{ fontWeight: 700, marginBottom: 4 }}>
                   {integrity.verified
-                    ? '✓ INTEGRITY VERIFIED — Disk, DB, and Ledger hashes match'
-                    : '✗ TAMPER ALERT / MISMATCH DETECTED'}
+                    ? 'INTEGRITY VERIFIED — Disk, DB, and Ledger hashes match'
+                    : 'TAMPER ALERT / MISMATCH DETECTED'}
                 </div>
                 <div>Disk hash: {integrity.disk_hash || 'MISSING'}</div>
                 <div>DB hash: {integrity.db_hash}</div>
@@ -252,54 +404,32 @@ export default function IncidentDetailModal({
               </div>
             )}
 
-            <div style={{ marginTop: 16, borderTop: '1px solid var(--border)', paddingTop: 14 }}>
-              <div style={{ fontSize: '0.84rem', fontWeight: 600, marginBottom: 8 }}>
-                Human Verification Action (as {reviewer || 'Operator_1'})
-              </div>
-              <input
-                className="input"
-                style={{ width: '100%', marginBottom: 10 }}
-                placeholder="Optional review notes…"
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-              />
-              <div className="actions-cell">
-                <button className="btn verify" disabled={saving} onClick={() => handleUpdate('VERIFIED')}>
-                  Mark VERIFIED
-                </button>
-                <button className="btn investigate" disabled={saving} onClick={() => handleUpdate('UNDER_INVESTIGATION')}>
-                  Under Investigation
-                </button>
-                <button className="btn reject" disabled={saving} onClick={() => handleUpdate('FALSE_ALARM')}>
-                  Mark FALSE ALARM
-                </button>
-              </div>
-            </div>
-
             <div style={{ marginTop: 18, borderTop: '1px solid var(--border)', paddingTop: 14 }}>
               <div style={{ fontSize: '0.84rem', fontWeight: 600, marginBottom: 8 }}>Chain-of-Custody History</div>
-              <table>
-                <thead>
-                  <tr>
-                    <th>Status</th>
-                    <th>Updated By</th>
-                    <th>Notes</th>
-                    <th>Timestamp</th>
-                    <th>Ledger Tx</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(incident.history || []).map((h) => (
-                    <tr key={h.history_id}>
-                      <td><span className={`badge ${h.status}`}>{h.status}</span></td>
-                      <td>{h.updated_by}</td>
-                      <td className="card-sub">{h.notes || '—'}</td>
-                      <td className="card-sub">{formatDateTime(h.updated_at, timeZone)}</td>
-                      <td className="mono">{h.ledger_tx_id || '—'}</td>
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Status</th>
+                      <th>Updated By</th>
+                      <th>Notes</th>
+                      <th>Timestamp</th>
+                      <th>Ledger Tx</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {(incident.history || []).map((h) => (
+                      <tr key={h.history_id}>
+                        <td><span className={`badge ${h.status}`}>{h.status}</span></td>
+                        <td>{h.updated_by}</td>
+                        <td className="card-sub">{h.notes || '—'}</td>
+                        <td className="card-sub">{formatDateTime(h.updated_at, timeZone)}</td>
+                        <td className="mono">{h.ledger_tx_id || '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </>
         )}

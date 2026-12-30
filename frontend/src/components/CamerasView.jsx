@@ -12,6 +12,7 @@ export default function CamerasView({ cameras, onChanged }) {
     lng: '80.2496',
     rtsp_url: '',
   });
+  const [showAddForm, setShowAddForm] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [editForm, setEditForm] = useState(null);
   const [busyId, setBusyId] = useState(null);
@@ -46,6 +47,7 @@ export default function CamerasView({ cameras, onChanged }) {
         status: 'ONLINE',
       });
       setForm({ camera_id: '', name: '', area: '', lat: '13.0604', lng: '80.2496', rtsp_url: '' });
+      setShowAddForm(false);
       onChanged(`Camera ${created.camera_id} added and plotted on the hotspot map.`);
     } catch (err) {
       setError(err.message);
@@ -107,14 +109,34 @@ export default function CamerasView({ cameras, onChanged }) {
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16, marginTop: 16 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <div className="card">
         <div className="card-header">
           <div>
             <h2>Registered CCTV Cameras ({cameras.length})</h2>
-            <div className="card-sub">Full CRUD — edit locations, toggle availability, or delete unused cameras</div>
+            <div className="card-sub">Edit locations, toggle availability, or remove unused cameras</div>
           </div>
+          <button className="btn primary" onClick={() => setShowAddForm((v) => !v)}>
+            {showAddForm ? 'Close Form' : '+ Add Camera'}
+          </button>
         </div>
+
+        {showAddForm && (
+          <form onSubmit={handleAddCamera} className="hash-box" style={{ marginBottom: 14, marginTop: 0 }}>
+            <div style={{ fontWeight: 600, marginBottom: 10 }}>Register New Camera</div>
+            <div className="camera-form-grid">
+              <input className="input" placeholder="Camera ID (e.g. CAM-19)" value={form.camera_id} onChange={(e) => setForm((f) => ({ ...f, camera_id: e.target.value }))} required />
+              <input className="input" placeholder="Camera Name" value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} required />
+              <input className="input" placeholder="Area / District" value={form.area} onChange={(e) => setForm((f) => ({ ...f, area: e.target.value }))} required />
+              <input className="input" type="number" step="any" placeholder="Latitude" value={form.lat} onChange={(e) => setForm((f) => ({ ...f, lat: e.target.value }))} required />
+              <input className="input" type="number" step="any" placeholder="Longitude" value={form.lng} onChange={(e) => setForm((f) => ({ ...f, lng: e.target.value }))} required />
+              <input className="input" placeholder="RTSP URL (optional)" value={form.rtsp_url} onChange={(e) => setForm((f) => ({ ...f, rtsp_url: e.target.value }))} />
+            </div>
+            <div className="actions-cell" style={{ marginTop: 10 }}>
+              <button className="btn primary" type="submit" disabled={saving}>{saving ? 'Adding…' : 'Create Camera'}</button>
+            </div>
+          </form>
+        )}
 
         {error && <div className="hash-box hash-status-bad" style={{ marginBottom: 12 }}>{error}</div>}
 
@@ -227,65 +249,6 @@ export default function CamerasView({ cameras, onChanged }) {
             </tbody>
           </table>
         </div>
-      </div>
-
-      <div className="card">
-        <div className="card-header">
-          <div>
-            <h2>Register New Camera</h2>
-            <div className="card-sub">New cameras immediately appear on the Leaflet map &amp; alert simulator</div>
-          </div>
-        </div>
-        <form onSubmit={handleAddCamera} className="camera-form-grid">
-          <input
-            className="input"
-            placeholder="Camera ID (e.g. CAM-19)"
-            value={form.camera_id}
-            onChange={(e) => setForm((f) => ({ ...f, camera_id: e.target.value }))}
-            required
-          />
-          <input
-            className="input"
-            placeholder="Camera Name"
-            value={form.name}
-            onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
-            required
-          />
-          <input
-            className="input"
-            placeholder="Area / District"
-            value={form.area}
-            onChange={(e) => setForm((f) => ({ ...f, area: e.target.value }))}
-            required
-          />
-          <input
-            className="input"
-            type="number"
-            step="any"
-            placeholder="Latitude"
-            value={form.lat}
-            onChange={(e) => setForm((f) => ({ ...f, lat: e.target.value }))}
-            required
-          />
-          <input
-            className="input"
-            type="number"
-            step="any"
-            placeholder="Longitude"
-            value={form.lng}
-            onChange={(e) => setForm((f) => ({ ...f, lng: e.target.value }))}
-            required
-          />
-          <input
-            className="input"
-            placeholder="RTSP URL (optional)"
-            value={form.rtsp_url}
-            onChange={(e) => setForm((f) => ({ ...f, rtsp_url: e.target.value }))}
-          />
-          <button className="btn primary" type="submit" disabled={saving}>
-            {saving ? 'Adding…' : 'Add Camera'}
-          </button>
-        </form>
       </div>
     </div>
   );

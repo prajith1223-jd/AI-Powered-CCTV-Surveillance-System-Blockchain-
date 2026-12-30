@@ -9,6 +9,7 @@ import io
 import json
 import logging
 import re
+import shutil
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -590,6 +591,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         camera_id: str | None = Query(default=None),
         incident_type: str | None = Query(default=None),
         search: str | None = Query(default=None),
+        sort_by: Literal["newest", "oldest", "confidence", "severity"] = Query(default="newest"),
         limit: int = Query(default=200, ge=1, le=1000),
     ) -> list[dict]:
         return repo.list_incidents(
@@ -597,6 +599,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             camera_id=camera_id,
             incident_type=incident_type,
             search=search,
+            sort_by=sort_by,
             limit=limit,
         )
 
@@ -734,6 +737,76 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     def get_summary() -> dict:
         return repo.get_summary()
 
+    @app.get("/analytics/performance")
+    def get_performance() -> dict:
+        """AI confidence distribution, camera reliability/precision, and dispatch SLA metrics."""
+        return repo.get_performance_metrics()
+
+    @app.get("/public-sources")
+    def list_public_sources() -> list[dict]:
+        """Return curated Tamil Nadu public camera hubs + available open-source sample MP4 feeds."""
+        sources_path = settings.project_root / "backend" / "camera" / "tamilnadu_sources.json"
+        if not sources_path.is_file():
+            return []
+        sources = json.loads(sources_path.read_text(encoding="utf-8"))
+        enriched: list[dict] = []
+        for s in sources:
+            sample_file = s.get("sample_file", "")
+            sample_path = (settings.raw_videos_dir / sample_file).resolve() if sample_file else None
+            available = bool(
+                sample_path
+                and sample_path.is_relative_to(settings.raw_videos_dir.resolve())
+                and sample_path.is_file()
+            )
+            enriched.append(
+                {
+                    **s,
+                    "sample_available": available,
+                    "sample_video_url": f"/sample-videos/{sample_file}" if available else None,
+                }
+            )
+        return enriched
+
+    @app.get("/sample-videos/{filename}")
+    def get_sample_video(filename: str) -> FileResponse:
+        safe = Path(filename).name
+        target = (settings.raw_videos_dir / safe).resolve()
+        raw_root = settings.raw_videos_dir.resolve()
+        if not target.is_relative_to(raw_root) or not target.is_file() or target.suffix.lower() not in {".mp4", ".webm"}:
+            raise HTTPException(status_code=404, detail="Sample video not found")
+        media_type = "video/mp4" if target.suffix.lower() == ".mp4" else "video/webm"
+        return FileResponse(path=str(target), media_type=media_type, filename=target.name)
+
+    @app.post("/public-sources/{source_id}/create-incident", status_code=201)
+    def create_incident_from_public_source(source_id: str) -> dict:
+        """Queue a real playable sample MP4 from a Tamil Nadu source card for human verification."""
+        sources = list_public_sources()
+        match = next((s for s in sources if s.get("source_id") == source_id), None)
+        if not match:
+            raise HTTPException(status_code=404, detail=f"Unknown source_id: {source_id}")
+        if not match.get("sample_available") or not match.get("sample_file"):
+            raise HTTPException(status_code=400, detail="No local sample video file available for this source.")
+
+        src_file = settings.raw_videos_dir / Path(match["sample_file"]).name
+        cam_id = match["camera_id"] if repo.get_camera(match["camera_id"]) else "CAM-01"
+        dst_name = f"verify_{source_id.lower()}_{uuid.uuid4().hex[:8]}{src_file.suffix.lower()}"
+        dst_file = settings.incident_clips_dir / dst_name
+        shutil.copyfile(src_file, dst_file)
+        rel_path = str(dst_file.relative_to(settings.project_root)).replace("\\", "/")
+
+        return create_incident(
+            IncidentCreate(
+                camera_id=cam_id,
+                incident_type="crowd_disturbance",
+                confidence=0.84,
+                video_path=rel_path,
+                description=(
+                    f"[TN PUBLIC FEED QUEUE • {match['city']} - {match['area']}] "
+                    f"{match['attribution']}"
+                ),
+            )
+        )
+
     @app.get("/ledger")
     def get_ledger() -> dict:
         return ledger.list_entries()
@@ -791,16 +864,30 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             ("CAM-16", "crowd_disturbance", 0.59, "FALSE_ALARM", "Officer_Menon", "Weekend beach footfall at Elliot's Beach, no incident.", 340),
         ]
 
+        sample_mp4s = sorted(
+            p for p in settings.raw_videos_dir.glob("*.mp4")
+            if p.is_file() and p.name != "synthetic_demo.mp4"
+        )
+        cue_times = ["00:04", "00:06", "00:08", "00:05", "00:09", "00:07", "00:10", "00:03"]
+
         created_ids: list[int] = []
         for idx, (cam, itype, conf, target_status, reviewer, desc, mins_ago) in enumerate(demo_specs, start=1):
-            clip_file = settings.incident_clips_dir / f"demo_{cam.lower()}_{itype}_{idx}.txt"
-            clip_file.write_text(
-                f"DEMO EVIDENCE PLACEHOLDER\n"
-                f"Camera: {cam}\nType: {itype}\nConfidence: {conf}\n"
-                f"Description: {desc}\n"
-                f"Note: Replace with real MP4 clip produced by backend/detectors/detect.py\n",
-                encoding="utf-8",
-            )
+            cue = cue_times[(idx - 1) % len(cue_times)]
+            if sample_mp4s:
+                chosen = sample_mp4s[(idx - 1) % len(sample_mp4s)]
+                clip_file = settings.incident_clips_dir / f"demo_{cam.lower()}_{itype}_{idx}.mp4"
+                shutil.copyfile(chosen, clip_file)
+                desc_prefix = f"[at {cue}] [DEMO • {chosen.name}]"
+            else:
+                clip_file = settings.incident_clips_dir / f"demo_{cam.lower()}_{itype}_{idx}.txt"
+                clip_file.write_text(
+                    f"DEMO EVIDENCE PLACEHOLDER\n"
+                    f"Camera: {cam}\nType: {itype}\nConfidence: {conf}\n"
+                    f"Description: {desc}\n"
+                    f"Note: Replace with real MP4 clip produced by backend/detectors/detect.py\n",
+                    encoding="utf-8",
+                )
+                desc_prefix = f"[at {cue}] [DEMO]"
             file_hash = sha256_file(clip_file)
             rel_path = str(clip_file.relative_to(settings.project_root)).replace("\\", "/")
             ts = (now - timedelta(minutes=mins_ago)).isoformat()
@@ -811,7 +898,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                 ai_confidence=conf,
                 video_path=rel_path,
                 video_hash=file_hash,
-                description=f"[DEMO] {desc}",
+                description=f"{desc_prefix} {desc}",
                 timestamp=ts,
                 ledger_backend=ledger.backend,
             )
@@ -850,7 +937,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         reseed = True if payload is None else payload.reseed
         repo.reset_incidents_and_alerts()
         ledger_reset = ledger.reset_local_ledger()
-        for pattern in ("demo_*.txt", "sim_*.txt"):
+        for pattern in ("demo_*.txt", "demo_*.mp4", "sim_*.txt", "verify_*.mp4"):
             for f in settings.incident_clips_dir.glob(pattern):
                 try:
                     f.unlink()

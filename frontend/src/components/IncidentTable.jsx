@@ -16,6 +16,8 @@ export default function IncidentTable({
   onTypeFilterChange,
   search,
   onSearchChange,
+  sortBy,
+  onSortByChange,
   reviewer,
   onReviewerChange,
   timeZone,
@@ -41,7 +43,12 @@ export default function IncidentTable({
     search,
   });
 
-  const hasFilters = filter !== 'ALL' || cameraFilter !== 'ALL' || typeFilter !== 'ALL' || search.trim() !== '';
+  const hasFilters =
+    filter !== 'ALL' ||
+    cameraFilter !== 'ALL' ||
+    typeFilter !== 'ALL' ||
+    search.trim() !== '' ||
+    (sortBy && sortBy !== 'newest');
 
   const toggleAll = () => {
     setSelectedIds(allChecked ? [] : visibleIds);
@@ -63,7 +70,7 @@ export default function IncidentTable({
   };
 
   return (
-    <div className="card" style={{ marginTop: 16 }}>
+    <div className="card">
       <div className="toolbar">
         <div className="filter-pills">
           {FILTERS.map((f) => (
@@ -118,6 +125,12 @@ export default function IncidentTable({
               </option>
             ))}
           </select>
+          <select className="input" value={sortBy || 'newest'} onChange={(e) => onSortByChange?.(e.target.value)}>
+            <option value="newest">Sort: Newest</option>
+            <option value="severity">Sort: Highest Severity</option>
+            <option value="confidence">Sort: Highest Confidence</option>
+            <option value="oldest">Sort: Oldest</option>
+          </select>
           {hasFilters && (
             <button
               className="btn reject"
@@ -126,6 +139,7 @@ export default function IncidentTable({
                 onCameraFilterChange('ALL');
                 onTypeFilterChange('ALL');
                 onSearchChange('');
+                onSortByChange?.('newest');
               }}
             >
               Reset Filters
@@ -171,6 +185,7 @@ export default function IncidentTable({
                 <th>ID</th>
                 <th>Camera / Area</th>
                 <th>Type</th>
+                <th>Severity</th>
                 <th>AI Conf.</th>
                 <th>Timestamp</th>
                 <th>Status</th>
@@ -197,6 +212,11 @@ export default function IncidentTable({
                       <div className="card-sub">{inc.camera_area}</div>
                     </td>
                     <td style={{ textTransform: 'capitalize' }}>{inc.incident_type.replaceAll('_', ' ')}</td>
+                    <td>
+                      <span className="chip" style={{ padding: '2px 7px', fontSize: '0.67rem' }}>
+                        {inc.severity || 'MEDIUM'}
+                      </span>
+                    </td>
                     <td className="mono">{Math.round(Number(inc.ai_confidence) * 100)}%</td>
                     <td className="card-sub" style={{ whiteSpace: 'nowrap' }}>{formatDateTime(inc.timestamp, timeZone)}</td>
                     <td>
@@ -207,21 +227,21 @@ export default function IncidentTable({
                     </td>
                     <td>
                       <div className="actions-cell">
-                        <button className="btn" onClick={() => onSelectIncident(inc.incident_id)}>
+                        <button className="btn sm" onClick={() => onSelectIncident(inc.incident_id, false)}>
                           Inspect
                         </button>
                         {inc.status !== 'VERIFIED' && (
                           <button
-                            className="btn verify"
+                            className="btn sm verify"
                             disabled={busyId === inc.incident_id}
-                            onClick={() => onQuickStatus(inc.incident_id, 'VERIFIED')}
+                            onClick={() => onSelectIncident(inc.incident_id, true)}
                           >
                             Verify
                           </button>
                         )}
                         {inc.status !== 'FALSE_ALARM' && (
                           <button
-                            className="btn reject"
+                            className="btn sm reject"
                             disabled={busyId === inc.incident_id}
                             onClick={() => onQuickStatus(inc.incident_id, 'FALSE_ALARM')}
                           >
